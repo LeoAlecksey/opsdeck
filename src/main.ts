@@ -1,3 +1,4 @@
+import "./modules/appearance";
 import "@xterm/xterm/css/xterm.css";
 import "./styles.css";
 import { mountTerminal } from "./modules/terminal";
@@ -174,7 +175,9 @@ window.addEventListener("keydown", (e) => {
   const def = SHORTCUTS.find((s) => !s.macOnly && !s.id.startsWith("terminal.") && matchShortcut(e, s.id));
   if (!def) return;
   const kindNavigation = def.id === "k8s.prev-kind" || def.id === "k8s.next-kind";
-  if (!def.id.startsWith("view.") && !kindNavigation && !target?.closest(".xterm") && target?.closest("input, textarea, select, [contenteditable=true]")) return;
+  const codeAction = def.id.startsWith("code.");
+  if (codeAction && (panes.get("code")?.hidden !== false || document.querySelector(".palette-backdrop"))) return;
+  if (!def.id.startsWith("view.") && !kindNavigation && !codeAction && !target?.closest(".xterm") && target?.closest("input, textarea, select, [contenteditable=true]")) return;
   if (def.id.startsWith("k8s.") && panes.get("k8s")?.hidden !== false) return;
   if (POP && def.id.startsWith("view.")) return;
   e.preventDefault();
@@ -256,7 +259,7 @@ function toggleModulesMenu(anchor: HTMLElement) {
     `<p class="muted hint">Выключенный модуль пропадает из меню и не загружается при следующем запуске.</p>`;
   const r = anchor.getBoundingClientRect();
   pop.style.left = `${r.right + 8}px`;
-  pop.style.bottom = `${Math.max(8, window.innerHeight - r.bottom)}px`;
+  pop.style.bottom = `${Math.min(window.innerHeight - 24, Math.max(8, window.innerHeight - r.bottom))}px`;
   // an open web panel is a native view over the window: it hides while the menu is open
   overlay(true);
   document.body.appendChild(pop);
