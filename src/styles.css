@@ -1699,3 +1699,5 @@ textarea:focus-visible, input[type=checkbox]:focus-visible, input[type=radio]:fo
 .code-editor-group { position: relative; }
 .code-group-close { position: absolute; top: 6px; right: 8px; z-index: 5; width: 24px; height: 24px; border: 1px solid var(--border); border-radius: 5px; background: var(--panel); color: var(--muted); cursor: pointer; }
 .code-group-close:hover { color: var(--text); background: var(--panel-2); }
+
+.code-group-empty::after { content: attr(data-empty); position: absolute; left: 0; right: 0; top: 45%; text-align: center; color: var(--muted); pointer-events: none; }

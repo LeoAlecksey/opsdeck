@@ -45,7 +45,7 @@ test("both IDE groups and hidden files switch theme without losing edits", async
 });
 test("modules and sidebar scroll on short screens", async ({ app, page }) => {
   await page.setViewportSize({ width: 1000, height: 400 });
-  expect(await page.locator("#sidebar").evaluate(el => el.scrollHeight > el.clientHeight && getComputedStyle(el).overflowY === "auto")).toBe(true);
+  expect(await page.locator("#sidebar .sidebar-scroll").evaluate(el => el.scrollHeight > el.clientHeight && getComputedStyle(el).overflowY === "auto")).toBe(true);
   await page.locator("#sidebar .modules-btn").click();
   expect(await page.locator(".modules-pop").evaluate(el => el.scrollHeight > el.clientHeight && getComputedStyle(el).overflowY === "auto")).toBe(true);
 });

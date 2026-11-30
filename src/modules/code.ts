@@ -284,20 +284,18 @@ export function mountCode(root: HTMLElement) {
   primary.addEventListener("focusin", () => focusGroup(0));
   function closeSecondGroup() {
     if (groups.length < 2) return;
+    if (active) active.state = view.state;
     const second = groups[1];
-    const tab = second.tab;
-    if (tab) {
-      tab.state = second.view.state;
-      tab.group = 0;
-      groups[0].tab = tab;
-    }
+    const chosen = second.tab ?? groups[0].tab;
+    for (const tab of tabs) if (tab.group === 1) tab.group = 0;
     second.view.destroy();
     second.host.remove();
     groups.pop();
     currentGroup = 0;
     view = groups[0].view;
-    active = groups[0].tab;
-    if (active) view.setState(active.state);
+    active = chosen;
+    groups[0].tab = chosen;
+    if (chosen) view.setState(chosen.state);
     groups[0].host.classList.add("focused");
     tabs.forEach((t) => t.btn.classList.toggle("active", t === active));
     host.hidden = !active;
@@ -309,10 +307,11 @@ export function mountCode(root: HTMLElement) {
     if (groups.length > 1) { closeSecondGroup(); return; }
     if (active) { active.state = view.state; pinTab(active); }
     const pane = document.createElement("div");
-    pane.className = "code-editor-group";
+    pane.className = "code-editor-group code-group-empty";
     pane.tabIndex = 0;
+    pane.dataset.empty = t("Откройте файл из дерева слева");
     host.appendChild(pane);
-    const second = new EditorView({ parent: pane, state: active?.state ?? EditorState.create({ extensions: EditorState.readOnly.of(true) }) });
+    const second = new EditorView({ parent: pane, state: EditorState.create({ extensions: [EditorState.readOnly.of(true), appearanceC.of(editorAppearance())] }) });
     second.dom.style.height = "100%";
     const close = document.createElement("button");
     close.className = "code-group-close";
@@ -322,8 +321,7 @@ export function mountCode(root: HTMLElement) {
     close.textContent = "×";
     close.onclick = (e) => { e.stopPropagation(); closeSecondGroup(); };
     pane.appendChild(close);
-    groups.push({ view: second, host: pane, tab: active });
-    if (active) { active.group = 1; groups[0].tab = null; active = null; groups[0].view.setState(EditorState.create({ extensions: EditorState.readOnly.of(true) })); }
+    groups.push({ view: second, host: pane, tab: null });
     pane.addEventListener("pointerdown", () => focusGroup(1), true);
     pane.addEventListener("focusin", () => focusGroup(1));
     focusGroup(1);
@@ -461,6 +459,7 @@ export function mountCode(root: HTMLElement) {
     if (t && t.group !== currentGroup) focusGroup(t.group);
     active = t;
     groups[currentGroup].tab = t;
+    groups[currentGroup].host.classList.toggle("code-group-empty", !t);
     tabs.forEach((x) => x.btn.classList.toggle("active", x === t));
     const hasEditor = groups.some((g) => g.tab) || groups.length > 1;
     empty.hidden = hasEditor || !pipeEl.hidden;
@@ -510,6 +509,7 @@ export function mountCode(root: HTMLElement) {
     const group = groups[t.group];
     if (group.tab === t) {
       group.tab = null;
+      group.host.classList.toggle("code-group-empty", group === groups[1]);
       group.view.setState(EditorState.create({ extensions: EditorState.readOnly.of(true) }));
       if (active === t) { active = null; activate(tabs.find((x) => x.group === currentGroup) ?? null); }
     }
