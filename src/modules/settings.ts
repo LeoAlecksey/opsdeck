@@ -61,7 +61,7 @@ function mountAi(el: HTMLElement) {
         <button type="button" class="ghost" data-ai="pick">Выбрать…</button>
         <button type="button" class="primary" data-ai="use-custom">Использовать</button>
       </div>
-      ${ms.metal ? `<p class="muted hint">Ускорение: видеокарта Apple (Metal) используется автоматически.</p>`
+      ${ms.metal ? `<details class="settings-explanation"><summary>Справка</summary><p class="muted hint">Ускорение: видеокарта Apple (Metal) используется автоматически.</p></details>`
         : ms.gpu_supported ? `<label>Ускорение <select class="ai-gpu" ${st.installing ? "disabled" : ""}>
             <option value="cpu" ${ms.gpu ? "" : "selected"}>Процессор</option>
             <option value="gpu" ${ms.gpu ? "selected" : ""}>Видеокарта (Vulkan)</option>
@@ -71,8 +71,8 @@ function mountAi(el: HTMLElement) {
       ${ms.ctx_options?.length ? `<label>Контекст <select class="ai-ctx" data-no-i18n ${st.installing ? "disabled" : ""}>
           ${ms.ctx_options.map((n) => `<option value="${n}" ${n === ms.ctx ? "selected" : ""}>${n.toLocaleString(locale())} ${t("токенов")}${n === 16384 ? ` · ${t("по умолчанию")}` : ""}</option>`).join("")}
         </select></label>
-        <p class="muted hint">${t("Сколько текста модель держит в голове: инструкция, справка, контекст сервера, разговор и ответ. 4096 хватает для команд; 16–32 тысячи — для длинных разговоров и вставленных логов. Больше контекста — больше памяти и дольше первый ответ. Применяется со следующего запроса.")}</p>` : ""}
-      <p class="muted hint">В памяти компьютера: ${(ms.ram_total / GiB).toFixed(0)} ГБ. ${ms.gpu || ms.metal ? "На видеокарте модель отвечает в разы быстрее; если видеопамяти мало, часть модели остаётся на процессоре." : "Модели крупнее 1.5B на процессоре отвечают медленнее (несколько секунд и дольше) — включите ускорение на видеокарте, если она есть."}</p>
+        <details class="settings-explanation"><summary>Справка</summary><p class="muted hint">${t("Сколько текста модель держит в голове: инструкция, справка, контекст сервера, разговор и ответ. 4096 хватает для команд; 16–32 тысячи — для длинных разговоров и вставленных логов. Больше контекста — больше памяти и дольше первый ответ. Применяется со следующего запроса.")}</p></details>` : ""}
+      <details class="settings-explanation"><summary>Справка</summary><p class="muted hint">В памяти компьютера: ${(ms.ram_total / GiB).toFixed(0)} ГБ. ${ms.gpu || ms.metal ? "На видеокарте модель отвечает в разы быстрее; если видеопамяти мало, часть модели остаётся на процессоре." : "Модели крупнее 1.5B на процессоре отвечают медленнее (несколько секунд и дольше) — включите ускорение на видеокарте, если она есть."}</p></details>
       <div class="row"><span>${ready ? `✓ Готов${st.running ? " · модель загружена в память" : ""} · на диске ${gb(st.size)}` : st.installing ? "Скачивается…" : `Не установлен · скачать ≈${gb(st.download_size)}`}</span>
         <span class="spacer"></span>
         ${st.installing ? `<button type="button" class="ghost" data-ai="cancel">Отменить</button>`
@@ -179,6 +179,19 @@ export function mountSettings(root: HTMLElement) {
         <a class="settings-wiki" href="https://leoalecksey.github.io/opsdeck/wiki/" data-ext>📖 Wiki</a>
         <a class="settings-thanks" href="${DONATE_URL}" data-ext title="Перевод автору через ЮMoney — по желанию"><span aria-hidden="true">♡</span> <span>Спасибо</span></a>
       </div>
+      <div class="settings-layout">
+      <nav class="settings-nav" aria-label="Разделы настроек">
+        <a href="#settings-general">Общие</a>
+        <a href="#settings-security">Безопасность</a>
+        <a href="#settings-terminal">Терминал</a>
+        <a href="#settings-ai">ИИ</a>
+        <a href="#settings-integrations">Интеграции</a>
+        <a href="#settings-maintenance">Обслуживание</a>
+        <a href="#settings-snippets">Сниппеты</a>
+        <a href="#settings-about">О приложении</a>
+      </nav>
+      <div class="settings-content">
+      <h3 class="settings-section-title" id="settings-general">Общие</h3>
       <fieldset class="lang-field" data-no-i18n><legend>Язык · Language</legend>
         <select class="lang-sel">
           <option value="auto">Как в системе · System</option>
@@ -187,27 +200,29 @@ export function mountSettings(root: HTMLElement) {
         </select>
       </fieldset>
       <fieldset class="profiles-field"><legend>Окружения</legend>
-        <p class="muted hint">Несколько независимых рабочих мест: в каждом свои хосты, кластеры, пароли и настройки, открываются в отдельных окнах одновременно. Заметки по умолчанию общие — папку можно сменить в окружении ниже, в разделе «Заметки».</p>
+        <details class="settings-explanation"><summary>Справка</summary><p class="muted hint">Несколько независимых рабочих мест: в каждом свои хосты, кластеры, пароли и настройки, открываются в отдельных окнах одновременно. Заметки по умолчанию общие — папку можно сменить в окружении ниже, в разделе «Заметки».</p></details>
         <div class="row"><button type="button" class="ghost" data-profiles>Окружения…</button></div>
       </fieldset>
       <fieldset><legend>Внешний вид</legend>
         <label>Тема интерфейса <select class="app-appearance"><option value="dark">Тёмная</option><option value="light">Светлая</option><option value="system">Как в системе</option></select></label>
         <p class="muted hint">Применяется сразу и сохраняется. Цветовая схема терминала выбирается отдельно.</p>
       </fieldset>
-      <form>
+      <form class="settings-main-form">
+        <h3 class="settings-section-title" id="settings-security">Безопасность</h3>
         <fieldset><legend>KeePass</legend>
           <label>База .kdbx <input name="keepass_path" list="dl-kp" spellcheck="false" /></label>
           <label>Ключевой файл (необязательно) <input name="keepass_keyfile" spellcheck="false" /></label>
           <label class="check"><input type="checkbox" name="keepass_keep_open" /> Держать базу открытой до закрытия OpsDeck (пароль вводится один раз за запуск)</label>
           <label>Автоблокировка, минут без действий (0 — выключить; работает, если галочка выше снята) <input name="keepass_lock_minutes" type="number" min="0" max="1440" /></label>
-          <p class="muted hint">Пока база открыта, OpsDeck следит за файлом .kdbx: изменения, сохранённые в KeePassXC или пришедшие синхронизацией, подтягиваются сами.</p>
-          <p class="muted hint">С галочкой база открыта весь сеанс, и опрос алертов с паролем из KeePass работает без перерыва. Без неё работает автоблокировка: только ваши действия продлевают время, а фоновый опрос алертов — нет, и после блокировки он ждёт, пока вы разблокируете базу.</p>
+          <details class="settings-explanation"><summary>Справка</summary><p class="muted hint">Пока база открыта, OpsDeck следит за файлом .kdbx: изменения, сохранённые в KeePassXC или пришедшие синхронизацией, подтягиваются сами.</p></details>
+          <details class="settings-explanation"><summary>Справка</summary><p class="muted hint">С галочкой база открыта весь сеанс, и опрос алертов с паролем из KeePass работает без перерыва. Без неё работает автоблокировка: только ваши действия продлевают время, а фоновый опрос алертов — нет, и после блокировки он ждёт, пока вы разблокируете базу.</p></details>
         </fieldset>
         <fieldset><legend>Passbolt</legend>
           <label class="check"><input type="checkbox" name="passbolt_keep_open" /> Держать Passbolt разблокированным до закрытия OpsDeck</label>
           <label>Автоблокировка, минут без действий (0 — выключить; работает, если галочка выше снята) <input name="passbolt_lock_minutes" type="number" min="0" max="1440" /></label>
-          <p class="muted hint">Аккаунт подключается в разделе Passbolt (account kit). Список записей обновляется кнопкой ⟳ в разделе. Автоблокировка работает так же, как у KeePass: фоновый опрос алертов её не продлевает.</p>
+          <details class="settings-explanation"><summary>Справка</summary><p class="muted hint">Аккаунт подключается в разделе Passbolt (account kit). Список записей обновляется кнопкой ⟳ в разделе. Автоблокировка работает так же, как у KeePass: фоновый опрос алертов её не продлевает.</p></details>
         </fieldset>
+        <h3 class="settings-section-title" id="settings-terminal">Терминал</h3>
         <fieldset class="hl-field"><legend>Терминал</legend>
           <label class="check"><input type="checkbox" data-hl="input" /> Подсветка команды при наборе (как в fish: несуществующая команда — красным)</label>
           <label class="check"><input type="checkbox" data-hl="output" /> Подсветка вывода: ERROR/WARN, статусы подов, IP, ссылки, время</label>
@@ -227,28 +242,30 @@ export function mountSettings(root: HTMLElement) {
           <div class="theme-import" hidden>
             <textarea class="theme-json" rows="6" spellcheck="false" data-no-i18n placeholder='{"name": "My scheme", "background": "#101010", "foreground": "#e0e0e0", "red": "#ff5555", …}'></textarea>
             <div class="row"><button type="button" class="primary" data-theme-add>Добавить схемы</button><button type="button" class="ghost" data-theme-cancel>Отмена</button></div>
-            <p class="muted hint">Формат схем Windows Terminal: весь settings.json (берётся список schemes), список схем или одна схема. Цвета — #rrggbb.</p>
+            <details class="settings-explanation"><summary>Справка</summary><p class="muted hint">Формат схем Windows Terminal: весь settings.json (берётся список schemes), список схем или одна схема. Цвета — #rrggbb.</p></details>
           </div>
-          <p class="muted hint">Шрифты из списка, которых нет в системе, помечены «не установлен» — их нужно поставить отдельно, иначе используется запасной. Для иконок Powerlevel10k — MesloLGS NF или Nerd Font. Любой другой установленный шрифт — пункт «Другой…». Выбор сохраняется и сразу применяется ко всем терминалам, включая SSH и AI.</p>
+          <details class="settings-explanation"><summary>Справка</summary><p class="muted hint">Шрифты из списка, которых нет в системе, помечены «не установлен» — их нужно поставить отдельно, иначе используется запасной. Для иконок Powerlevel10k — MesloLGS NF или Nerd Font. Любой другой установленный шрифт — пункт «Другой…». Выбор сохраняется и сразу применяется ко всем терминалам, включая SSH и AI.</p></details>
           <p class="muted hint">Применяется сразу. Подсветка ввода работает в локальных вкладках (нужна интеграция с bash/zsh). Вывод, который программа уже раскрасила сама, и полноэкранные программы (vim, htop, less) не трогаются.</p>
         </fieldset>
         <fieldset class="keybindings-field"><legend>Сочетания клавиш</legend>
-          <p class="muted hint">Нажмите кнопку рядом с действием и затем нужное сочетание. Клавиши букв назначаются по физическому положению и работают при любой раскладке. Escape снимает назначение.</p>
+          <details class="settings-explanation"><summary>Справка</summary><p class="muted hint">Нажмите кнопку рядом с действием и затем нужное сочетание. Клавиши букв назначаются по физическому положению и работают при любой раскладке. Escape снимает назначение.</p></details>
           <div class="keybindings-list"></div>
           <div class="row"><button type="button" class="ghost" data-keybindings-reset>Вернуть сочетания по умолчанию</button></div>
         </fieldset>
         <fieldset class="win-field" hidden><legend>Windows</legend>
           <label>Оболочка для новых вкладок <select name="term_shell"><option value="">Windows PowerShell (по умолчанию)</option></select></label>
-          <p class="muted hint">Найдены установленные: PowerShell 5.1 и 7, Git Bash, cmd и дистрибутивы WSL. Применяется к новым вкладкам после «Сохранить». WSL можно открыть и разово — кнопка WSL рядом с ＋ в терминале.</p>
+          <details class="settings-explanation"><summary>Справка</summary><p class="muted hint">Найдены установленные: PowerShell 5.1 и 7, Git Bash, cmd и дистрибутивы WSL. Применяется к новым вкладкам после «Сохранить». WSL можно открыть и разово — кнопка WSL рядом с ＋ в терминале.</p></details>
           <div class="row"><button type="button" class="ghost" data-wt-import>Импорт схем из Windows Terminal</button></div>
         </fieldset>
+        <h3 class="settings-section-title" id="settings-ai">ИИ</h3>
         <fieldset class="agent-field"><legend>AI-агент</legend>
           <label>Агент по умолчанию <select class="ai-agent-sel"></select></label>
-          <p class="muted hint">Открывается в AI-панели терминала (Ctrl+Shift+I), получает выделенный текст (Ctrl+Shift+A), логи и алерты (⇢ AI) и ссылки на заметки (кнопка «@» в заметках). Сам агент (claude, codex, gemini, aider, opencode) ставится отдельно.</p>
+          <details class="settings-explanation"><summary>Справка</summary><p class="muted hint">Открывается в AI-панели терминала (Ctrl+Shift+I), получает выделенный текст (Ctrl+Shift+A), логи и алерты (⇢ AI) и ссылки на заметки (кнопка «@» в заметках). Сам агент (claude, codex, gemini, aider, opencode) ставится отдельно.</p></details>
         </fieldset>
-        <fieldset class="ai-field"><legend>Локальный ИИ</legend>
+        <fieldset class="ai-field"><legend>Модели и данные</legend>
+          <h4 class="settings-subtitle">Локальная модель</h4>
           <div class="ai-root"></div>
-          <p class="muted hint">Модель и движок llama.cpp скачиваются отдельно (по умолчанию — лёгкая Qwen2.5-Coder 1.5B, ≈1,1 ГБ; для мощных ПК есть модели крупнее, можно указать и свой файл .gguf) и работают только на этом компьютере — запросы никуда не уходят. В терминале ${"Ctrl+Shift+K"} или кнопка «✦ ИИ»: опишите словами, что сделать, — ИИ предложит команду с учётом ваших заметок и истории. Модель запускается при первом запросе и выгружается из памяти через 15 минут без дела. Крупные файлы качаются в четыре соединения — так заметно быстрее; после загрузки считается контрольная сумма. Если загрузка оборвалась, она продолжится с того же места, а не начнётся заново.</p>
+          <details class="settings-explanation"><summary>Справка</summary><p class="muted hint">Модель и движок llama.cpp скачиваются отдельно (по умолчанию — лёгкая Qwen2.5-Coder 1.5B, ≈1,1 ГБ; для мощных ПК есть модели крупнее, можно указать и свой файл .gguf) и работают только на этом компьютере — запросы никуда не уходят. В терминале ${"Ctrl+Shift+K"} или кнопка «✦ ИИ»: опишите словами, что сделать, — ИИ предложит команду с учётом ваших заметок и истории. Модель запускается при первом запросе и выгружается из памяти через 15 минут без дела. Крупные файлы качаются в четыре соединения — так заметно быстрее; после загрузки считается контрольная сумма. Если загрузка оборвалась, она продолжится с того же места, а не начнётся заново.</p></details>
         <hr />
           <p class="kb-line muted hint">База знаний: <span class="kb-what">…</span> Проверенные команды по теме запроса уходят в подсказку модели, поэтому флаги настоящие. Свои команды — в файле <code class="kb-path mono"></code>: «Открыть папку» создаст его с примером и описанием формата. <button type="button" class="ghost" data-a="kb-open">Открыть папку</button></p>
         <hr />
@@ -256,6 +273,7 @@ export function mountSettings(root: HTMLElement) {
           <p class="muted hint">Хранится только на этом компьютере, в папке настроек OpsDeck (файл ai-chats.json, доступ только у вас): до 8 вкладок по 200 сообщений. От расследований агента остаются вопрос и итог — шаги и вывод команд не сохраняются. Снятая галочка удаляет сохранённое. <button type="button" class="ghost" data-a="ai-chat-forget">Удалить сохранённую историю</button></p>
         <hr />
           <div class="ai-remote">
+            <h4 class="settings-subtitle">Внешний сервер</h4>
             <p class="muted">Внешний ИИ-сервер (Ollama, vLLM, LM Studio — любой с OpenAI-совместимым /v1)</p>
             <div class="ai-remote-row">
               <label class="ai-remote-host">Адрес <input name="ai_host" spellcheck="false" placeholder="localhost" /></label>
@@ -272,10 +290,11 @@ export function mountSettings(root: HTMLElement) {
               <span class="spacer"></span>
               <button type="button" class="ghost" data-ai-test>Проверить</button>
             </div>
-            <p class="muted hint">Заполнено — запросы идут на этот сервер вместо встроенного движка (кнопка «Проверить» запрашивает список моделей). Адрес может быть и полным URL (http://…). API-ключ хранится в системном хранилище паролей.</p>
+            <details class="settings-explanation"><summary>Справка</summary><p class="muted hint">Заполнено — запросы идут на этот сервер вместо встроенного движка (кнопка «Проверить» запрашивает список моделей). Адрес может быть и полным URL (http://…). API-ключ хранится в системном хранилище паролей.</p></details>
             <p class="muted hint warn ai-remote-warn" hidden></p>
           </div>
         </fieldset>
+        <h3 class="settings-section-title" id="settings-integrations">Интеграции</h3>
         <fieldset class="notes-field"><legend>Заметки</legend>
           <label>Папка с заметками (Obsidian vault или любая папка с .md)
             <span class="row">
@@ -292,21 +311,23 @@ export function mountSettings(root: HTMLElement) {
             <div class="k8s-dirs"></div>
             <button type="button" class="ghost" data-k8s-dir>＋ Папка…</button>
           </div>
-          <p class="muted hint">Выключено: OpsDeck работает только со своими копиями (＋ в разделе Kubernetes → «Добавить из ~/.kube/config»), и kubectl во вкладках OpsDeck видит только их. Ваш ~/.kube/config не меняется.</p>
-        </fieldset>
-        <fieldset><legend>Обновления</legend>
-          <div class="upd-root"></div>
-          <label class="check"><input type="checkbox" name="update_auto_check" /> Проверять при запуске</label>
-          <p class="muted hint">Новые версии берутся из GitHub Releases проекта; каждое обновление подписано, и OpsDeck не установит файл с неверной подписью.</p>
+          <details class="settings-explanation"><summary>Справка</summary><p class="muted hint">Выключено: OpsDeck работает только со своими копиями (＋ в разделе Kubernetes → «Добавить из ~/.kube/config»), и kubectl во вкладках OpsDeck видит только их. Ваш ~/.kube/config не меняется.</p></details>
         </fieldset>
         <fieldset><legend>MikroTik</legend>
           <label>WinBox <input name="winbox_path" list="dl-wb" spellcheck="false" /></label>
         </fieldset>
+        <h3 class="settings-section-title" id="settings-maintenance">Обслуживание</h3>
+        <fieldset><legend>Обновления</legend>
+          <div class="upd-root"></div>
+          <label class="check"><input type="checkbox" name="update_auto_check" /> Проверять при запуске</label>
+          <details class="settings-explanation"><summary>Справка</summary><p class="muted hint">Новые версии берутся из GitHub Releases проекта; каждое обновление подписано, и OpsDeck не установит файл с неверной подписью.</p></details>
+        </fieldset>
+
         <datalist id="dl-kp"></datalist><datalist id="dl-ob"></datalist><datalist id="dl-wb"></datalist>
-        <div class="row"><button class="primary" type="submit">Сохранить</button><span class="muted detect-state"></span></div>
+        <div class="row settings-save"><button class="primary" type="submit">Сохранить</button><span class="muted detect-state"></span></div>
       </form>
       <fieldset class="xfer-field"><legend>Перенос на другой компьютер</legend>
-        <p class="muted hint">Архив с выбранными частями: настройки и интерфейс, SSH, веб-панели, базы, MikroTik, сниппеты, kubeconfig, заметки. Пароли в архив не попадают — они в системном хранилище, после переноса их нужно ввести заново.</p>
+        <details class="settings-explanation"><summary>Справка</summary><p class="muted hint">Архив с выбранными частями: настройки и интерфейс, SSH, веб-панели, базы, MikroTik, сниппеты, kubeconfig, заметки. Пароли в архив не попадают — они в системном хранилище, после переноса их нужно ввести заново.</p></details>
         <div class="row"><button type="button" class="ghost" data-x="export">Экспорт…</button><button type="button" class="ghost" data-x="import">Импорт…</button></div>
         <dialog class="xfer-dlg">
           <form method="dialog">
@@ -321,36 +342,21 @@ export function mountSettings(root: HTMLElement) {
         </dialog>
       </fieldset>
       <fieldset class="log-field"><legend>Журнал</legend>
-        <p class="muted hint">Ошибки, зависания интерфейса (с командой, которая в этот момент выполнялась), падения и медленные операции пишутся в файл: <code class="log-path">…</code></p>
+        <details class="settings-explanation"><summary>Справка</summary><p class="muted hint">Ошибки, зависания интерфейса (с командой, которая в этот момент выполнялась), падения и медленные операции пишутся в файл: <code class="log-path">…</code></p></details>
         <div class="row"><button type="button" class="ghost" data-log="problems">Показать ошибки и зависания</button><button type="button" class="ghost" data-log="all">Весь журнал (хвост)</button><button type="button" class="ghost" data-log="open">Открыть папку</button></div>
         <pre class="log-view" hidden></pre>
       </fieldset>
+      <h3 class="settings-section-title" id="settings-snippets">Сниппеты</h3>
       <fieldset class="sn-field"><legend>Сниппеты</legend><div class="sn-root"></div></fieldset>
       <p class="muted">Конфиги: ~/.config/opsdeck/ · пароли коннекторов и роутеров — в системном keyring.</p>
+      <h3 class="settings-section-title" id="settings-about">О приложении</h3>
       <p class="about muted">OpsDeck <span class="about-ver"></span> ·
         <a href="${AUTHOR_TG}" data-ext title="Telegram-канал автора">канал автора в Telegram</a> ·
         <a href="${REPO_URL}" data-ext title="Исходный код, задачи и релизы">GitHub</a> ·
         <a href="${DONATE_URL}" data-ext title="Перевод автору через ЮMoney — по желанию">поддержать проект</a></p>
+      </div>
+      </div>
     </div>`;
-
-  // Keep explanations available without making the settings page a wall of text.
-  root.querySelectorAll<HTMLParagraphElement>('p.muted.hint:not([hidden])').forEach(p => {
-    if (p.className !== "muted hint") return; // dynamic warnings keep their own visibility
-    const details = document.createElement("details");
-    details.className = "settings-explanation";
-    const summary = document.createElement("summary");
-    summary.textContent = t("Подробнее");
-    p.before(details);
-    details.append(summary, p);
-    // Actions remain visible even when their explanation is collapsed.
-    const actions = p.querySelectorAll("button, input, select");
-    if (actions.length) {
-      const row = document.createElement("div");
-      row.className = "row";
-      details.after(row);
-      actions.forEach(action => row.append(action));
-    }
-  });
 
   const appearanceSel = root.querySelector<HTMLSelectElement>(".app-appearance")!;
   appearanceSel.value = appearance();

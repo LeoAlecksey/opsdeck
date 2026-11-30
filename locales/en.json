@@ -2356,5 +2356,18 @@
  "IDE: следующий проект": "IDE: next project",
  "Перейти в проект": "Switch to project",
  "Больше не показывать при запуске": "Do not show at startup",
- "Будет открываться выбранное окружение. Изменить выбор можно в ⚙ → Окружения → «При запуске открывать».": "The selected environment will open automatically. Change this under Settings → Environments → Open at startup."
+ "Будет открываться выбранное окружение. Изменить выбор можно в ⚙ → Окружения → «При запуске открывать».": "The selected environment will open automatically. Change this under Settings → Environments → Open at startup.",
+ "Общие": "General",
+ "Безопасность": "Security",
+ "Интеграции": "Integrations",
+ "Обслуживание": "Maintenance",
+ "О приложении": "About",
+ "Разделы настроек": "Settings sections",
+ "Модели и данные": "Models and data",
+ "Локальная модель": "Local model",
+ "Справка": "Help",
+ "Откройте проект": "Open a project",
+ "Выберите папку проекта на панели слева, затем откройте файл.": "Choose a project folder in the sidebar, then open a file.",
+ "Ctrl+P — быстрый поиск файла · Ctrl+S — сохранить": "Ctrl+P \u2014 find a file \u00b7 Ctrl+S \u2014 save",
+ "Есть несохранённые изменения": "Unsaved changes"
 }

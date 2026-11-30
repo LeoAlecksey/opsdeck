@@ -54,7 +54,7 @@ test("VS Code search, quick open and tab shortcuts", async ({ page }) => {
 });
 
 test("two terminals preserve sessions when switching and hiding", async ({ app, page }) => {
-  await page.locator('.code-status [data-a=console]').click();
+  await page.locator('.code-actions [data-a=console]').click();
   await expect(page.locator('.cc-session')).toHaveCount(1);
   await page.locator('[data-a=cc-add]').click();
   await expect(page.locator('.cc-session')).toHaveCount(2);
@@ -63,8 +63,8 @@ test("two terminals preserve sessions when switching and hiding", async ({ app, 
   await expect(page.locator('.cc-session').nth(0)).toBeVisible();
   await page.locator('.cc-select').selectOption('1');
   await expect(page.locator('.cc-session').nth(1)).toBeVisible();
-  await page.locator('.code-status [data-a=console]').click();
-  await page.locator('.code-status [data-a=console]').click();
+  await page.locator('.code-actions [data-a=console]').click();
+  await page.locator('.code-actions [data-a=console]').click();
   expect((await app.calls('pty_spawn')).length).toBe(spawned);
 });
 
