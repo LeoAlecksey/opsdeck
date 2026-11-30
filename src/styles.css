@@ -1517,8 +1517,10 @@ body.picking #app { align-items: center; justify-content: center; overflow: auto
 .settings-explanation > summary:hover { color: var(--accent); }
 .settings-explanation > p { margin-top: 6px; }
 
-#sidebar { overflow-y: auto; overflow-x: hidden; min-height: 0; scrollbar-width: thin; }
-#sidebar > button { flex-shrink: 0; }
+#sidebar { overflow: hidden; min-height: 0; }
+.sidebar-top, .sidebar-bottom { flex: none; display: flex; flex-direction: column; gap: 4px; }
+.sidebar-scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; scrollbar-width: thin; display: flex; flex-direction: column; gap: 4px; }
+#sidebar button { flex-shrink: 0; }
 .modules-pop { max-height: calc(100dvh - 24px); overflow-y: auto; overscroll-behavior: contain; }
 
 /* Settings: navigation and a single form, preserving native form ownership. */
@@ -1693,3 +1695,7 @@ textarea:focus-visible, input[type=checkbox]:focus-visible, input[type=radio]:fo
   .tk-meta { gap: var(--space-2); }
   .tk-note { max-width: 120px; }
 }
+
+.code-editor-group { position: relative; }
+.code-group-close { position: absolute; top: 6px; right: 8px; z-index: 5; width: 24px; height: 24px; border: 1px solid var(--border); border-radius: 5px; background: var(--panel); color: var(--muted); cursor: pointer; }
+.code-group-close:hover { color: var(--text); background: var(--panel-2); }

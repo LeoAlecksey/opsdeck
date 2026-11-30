@@ -176,7 +176,7 @@ export function mountSettings(root: HTMLElement) {
     <div class="page settings">
       <div class="settings-heading">
         <h2>Настройки ${helpBtn("settings")}</h2>
-        <a class="settings-wiki" href="https://leoalecksey.github.io/opsdeck/wiki/" data-ext>📖 Wiki</a>
+        <a class="settings-wiki" href="https://leoalecksey.github.io/opsdeck/wiki/" data-ext title="Открыть Wiki" aria-label="Открыть Wiki">📖</a>
         <a class="settings-thanks" href="${DONATE_URL}" data-ext title="Перевод автору через ЮMoney — по желанию"><span aria-hidden="true">♡</span> <span>Спасибо</span></a>
       </div>
       <div class="settings-layout">

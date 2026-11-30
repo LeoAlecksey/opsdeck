@@ -187,7 +187,7 @@ export function mountCode(root: HTMLElement) {
     <div class="code-main">
       <div class="code-actions">
         <button class="ghost" data-a="fmt" hidden title="terraform fmt (Shift+Alt+F); при сохранении выполняется сам">fmt</button>
-        <button class="ghost" data-a="split-editor" title="Открыть соседнюю группу редактора (Ctrl+\\)">◫</button>
+        <button class="ghost" data-a="split-editor" title="Открыть или закрыть соседнюю группу редактора (Ctrl+\\)">◫</button>
         <button class="ghost" data-a="ai" title="Спросить ИИ о файле, проекте или изменениях: контекст уйдёт в AI-панель (локальный ИИ или выбранный агент)">⇢ AI ▾</button>
         <button class="ghost" data-a="console" title="Консоль в папке проекта (Ctrl+\`)">▭ консоль</button>
         <button class="ghost" data-a="pipeline" hidden title="Граф пайплайна: что и в каком порядке запустится в GitLab CI или GitHub Actions для выбранной ветки и события">⛓ pipeline</button>
@@ -282,20 +282,51 @@ export function mountCode(root: HTMLElement) {
   }
   primary.addEventListener("pointerdown", () => focusGroup(0), true);
   primary.addEventListener("focusin", () => focusGroup(0));
-  function splitEditor() {
-    if (active) pinTab(active);
-    if (groups.length === 1) {
-      const pane = document.createElement("div");
-      pane.className = "code-editor-group";
-      pane.tabIndex = 0;
-      host.appendChild(pane);
-      const second = new EditorView({ parent: pane, state: EditorState.create({ extensions: EditorState.readOnly.of(true) }) });
-      second.dom.style.height = "100%";
-      groups.push({ view: second, host: pane, tab: null });
-      pane.addEventListener("pointerdown", () => focusGroup(1), true);
-      pane.addEventListener("focusin", () => focusGroup(1));
+  function closeSecondGroup() {
+    if (groups.length < 2) return;
+    const second = groups[1];
+    const tab = second.tab;
+    if (tab) {
+      tab.state = second.view.state;
+      tab.group = 0;
+      groups[0].tab = tab;
     }
-    focusGroup(1 - currentGroup);
+    second.view.destroy();
+    second.host.remove();
+    groups.pop();
+    currentGroup = 0;
+    view = groups[0].view;
+    active = groups[0].tab;
+    if (active) view.setState(active.state);
+    groups[0].host.classList.add("focused");
+    tabs.forEach((t) => t.btn.classList.toggle("active", t === active));
+    host.hidden = !active;
+    empty.hidden = !!active;
+    syncStatus(); syncPos();
+    view.requestMeasure();
+  }
+  function splitEditor() {
+    if (groups.length > 1) { closeSecondGroup(); return; }
+    if (active) { active.state = view.state; pinTab(active); }
+    const pane = document.createElement("div");
+    pane.className = "code-editor-group";
+    pane.tabIndex = 0;
+    host.appendChild(pane);
+    const second = new EditorView({ parent: pane, state: active?.state ?? EditorState.create({ extensions: EditorState.readOnly.of(true) }) });
+    second.dom.style.height = "100%";
+    const close = document.createElement("button");
+    close.className = "code-group-close";
+    close.type = "button";
+    close.title = "Закрыть вторую группу редактора";
+    close.setAttribute("aria-label", close.title);
+    close.textContent = "×";
+    close.onclick = (e) => { e.stopPropagation(); closeSecondGroup(); };
+    pane.appendChild(close);
+    groups.push({ view: second, host: pane, tab: active });
+    if (active) { active.group = 1; groups[0].tab = null; active = null; groups[0].view.setState(EditorState.create({ extensions: EditorState.readOnly.of(true) })); }
+    pane.addEventListener("pointerdown", () => focusGroup(1), true);
+    pane.addEventListener("focusin", () => focusGroup(1));
+    focusGroup(1);
     host.hidden = false; empty.hidden = true;
     view.focus();
     groups.forEach((g) => g.view.requestMeasure());

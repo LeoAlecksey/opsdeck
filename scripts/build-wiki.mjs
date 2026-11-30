@@ -54,7 +54,11 @@ for (const [name, label] of pages) {
     .replaceAll(/\]\(usage\.md\)/g, "](usage.html)")
     .replaceAll(/\]\(ai\.md\)/g, "](ai.html)")
     .replaceAll(/\]\(\.\.\/\.\.\/README\.md([^)]*)\)/g, "](https://github.com/LeoAlecksey/opsdeck/blob/master/README.md$1)");
-  let html = marked.parse(source.replace(/\]\((module-[a-z0-9]+|reference)\.md\)/g, "]($1.html)"), { gfm: true });
+  // The imported help fragments are indented as template literals. Markdown treats
+  // four leading spaces as code, so remove only the common indent of HTML blocks.
+  const normalized = source.replace(/(?:^|\n)((?:[ \t]{4,}<[^\n]*\n?)+)/g, (whole, block) =>
+    whole.slice(0, whole.length - block.length) + block.replace(/^[ \t]{4}/gm, ""));
+  let html = marked.parse(normalized.replace(/\]\((module-[a-z0-9]+|reference)\.md\)/g, "]($1.html)"), { gfm: true });
   for (const [heading, [image, alt]] of Object.entries(shots)) {
     const headingHtml = `<h2>${heading}</h2>`;
     if (html.includes(headingHtml)) html = html.replace(headingHtml, `${headingHtml}\n<figure><a href="../img/ru/${image}.jpg" target="_blank" rel="noopener"><img src="../img/ru/${image}.jpg" alt="${esc(alt)}" loading="lazy" width="2160" height="1350"></a><figcaption>${esc(alt)} · нажмите для увеличения</figcaption></figure>`);

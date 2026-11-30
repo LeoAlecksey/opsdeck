@@ -433,7 +433,7 @@ export function show(id: string) {
   const dlg = document.createElement("dialog");
   dlg.className = "help-dialog";
   dlg.innerHTML = `<div class="help-head"><span class="help-mark">!</span><h3>${h.title}</h3><span class="spacer"></span>
-    <a href="https://leoalecksey.github.io/opsdeck/wiki/" data-wiki>📖 Wiki</a><button class="icon" data-close title="Закрыть">×</button></div><div class="help-body">${h.html}</div>`;
+    <a href="https://leoalecksey.github.io/opsdeck/wiki/" data-wiki title="Открыть Wiki" aria-label="Открыть Wiki">📖</a><button class="icon" data-close title="Закрыть">×</button></div><div class="help-body">${h.html}</div>`;
   document.body.appendChild(dlg);
   overlay(true);
   dlg.addEventListener("close", () => { overlay(false); dlg.remove(); });
