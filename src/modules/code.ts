@@ -158,7 +158,7 @@ export function mountCode(root: HTMLElement) {
   root.classList.add("code-view");
   root.innerHTML = `
     <aside class="code-side">
-      <div class="side-head"><span class="code-proj" title="">Проект не открыт</span>
+      <div class="side-head code-project-head"><span class="code-proj" title="">Проект не открыт</span>
         <span class="row">
           <button class="icon" data-a="open" title="Выбрать папку проекта (весь проект откроется деревом слева)">${icon("folderOpen", 16)}</button>
           <button class="icon" data-a="from-term" title="Открыть папку, в которой сейчас терминал">⌁</button>
@@ -185,10 +185,18 @@ export function mountCode(root: HTMLElement) {
     </aside>
     <div class="code-split" data-split="side" title="Потяните, чтобы изменить ширину"></div>
     <div class="code-main">
+      <div class="code-actions">
+        <button class="ghost" data-a="fmt" hidden title="terraform fmt (Shift+Alt+F); при сохранении выполняется сам">fmt</button>
+        <button class="ghost" data-a="split-editor" title="Открыть или закрыть соседнюю группу редактора (Ctrl+\\)">◫</button>
+        <button class="ghost" data-a="ai" title="Спросить ИИ о файле, проекте или изменениях: контекст уйдёт в AI-панель (локальный ИИ или выбранный агент)">⇢ AI ▾</button>
+        <button class="ghost" data-a="console" title="Консоль в папке проекта (Ctrl+\`)">▭ консоль</button>
+        <button class="ghost" data-a="pipeline" hidden title="Граф пайплайна: что и в каком порядке запустится в GitLab CI или GitHub Actions для выбранной ветки и события">⛓ pipeline</button>
+        <button class="ghost" data-a="git-toggle" title="Показать/скрыть панель git">⎇ git</button>
+      </div>
       <div class="code-tabs"></div>
       <div class="code-editor"></div>
       <div class="code-pipe" hidden></div>
-      <div class="code-empty muted">Откройте папку проекта и выберите файл слева. ${"Ctrl+S"} — сохранить, ${"Shift+Alt+F"} — terraform fmt.</div>
+      <div class="code-empty"><div><h3>Откройте проект</h3><p class="muted">Выберите папку проекта на панели слева, затем откройте файл.</p><p class="muted">Ctrl+P — быстрый поиск файла · Ctrl+S — сохранить</p></div></div>
       <div class="code-hsplit" hidden title="Потяните, чтобы изменить высоту консоли"></div>
       <div class="code-console" hidden>
         <div class="cc-head"><select class="cc-select" aria-label="Терминал"><option value="0">Терминал 1</option></select><button class="icon" data-a="cc-add" title="Новый терминал (Ctrl+Shift+\`)">+</button><span class="cc-cwd muted"></span><span class="spacer"></span>
@@ -201,12 +209,7 @@ export function mountCode(root: HTMLElement) {
         <span class="cs-lang"></span><span class="cs-pos"></span><span class="cs-diag"></span>
         <span class="spacer"></span>
         <span class="cs-tf muted"></span>
-        <button class="ghost" data-a="fmt" hidden title="terraform fmt (Shift+Alt+F); при сохранении выполняется сам">fmt</button>
-        <button class="ghost" data-a="split-editor" title="Открыть соседнюю группу редактора (Ctrl+\\)">◫</button>
-        <button class="ghost" data-a="ai" title="Спросить ИИ о файле, проекте или изменениях: контекст уйдёт в AI-панель (локальный ИИ или выбранный агент)">⇢ AI ▾</button>
-        <button class="ghost" data-a="console" title="Консоль в папке проекта (Ctrl+\`)">▭ консоль</button>
-        <button class="ghost" data-a="pipeline" hidden title="Граф пайплайна: что и в каком порядке запустится в GitLab CI или GitHub Actions для выбранной ветки и события">⛓ pipeline</button>
-        <button class="ghost" data-a="git-toggle" title="Показать/скрыть панель git">⎇ git</button>
+
       </div>
     </div>
     <div class="code-split" data-split="git" hidden title="Потяните, чтобы изменить ширину"></div>
@@ -224,7 +227,7 @@ export function mountCode(root: HTMLElement) {
       <div class="cg-changes"></div>
       <div class="cg-commit-box">
         <textarea class="cg-msg-in" rows="2" spellcheck="false" placeholder="Сообщение коммита… Ctrl+Enter — закоммитить всё"></textarea>
-        <button data-a="git-commit" title="git add -A и commit">Закоммитить всё</button>
+        <button class="primary" data-a="git-commit" title="git add -A и commit">Закоммитить всё</button>
       </div>
       <div class="side-head small">История</div>
       <div class="cg-graph"></div>
@@ -279,20 +282,49 @@ export function mountCode(root: HTMLElement) {
   }
   primary.addEventListener("pointerdown", () => focusGroup(0), true);
   primary.addEventListener("focusin", () => focusGroup(0));
+  function closeSecondGroup() {
+    if (groups.length < 2) return;
+    if (active) active.state = view.state;
+    const second = groups[1];
+    const chosen = second.tab ?? groups[0].tab;
+    for (const tab of tabs) if (tab.group === 1) tab.group = 0;
+    second.view.destroy();
+    second.host.remove();
+    groups.pop();
+    currentGroup = 0;
+    view = groups[0].view;
+    active = chosen;
+    groups[0].tab = chosen;
+    if (chosen) view.setState(chosen.state);
+    groups[0].host.classList.add("focused");
+    tabs.forEach((t) => t.btn.classList.toggle("active", t === active));
+    host.hidden = !active;
+    empty.hidden = !!active;
+    syncStatus(); syncPos();
+    view.requestMeasure();
+  }
   function splitEditor() {
-    if (active) pinTab(active);
-    if (groups.length === 1) {
-      const pane = document.createElement("div");
-      pane.className = "code-editor-group";
-      pane.tabIndex = 0;
-      host.appendChild(pane);
-      const second = new EditorView({ parent: pane, state: EditorState.create({ extensions: EditorState.readOnly.of(true) }) });
-      second.dom.style.height = "100%";
-      groups.push({ view: second, host: pane, tab: null });
-      pane.addEventListener("pointerdown", () => focusGroup(1), true);
-      pane.addEventListener("focusin", () => focusGroup(1));
-    }
-    focusGroup(1 - currentGroup);
+    if (groups.length > 1) { closeSecondGroup(); return; }
+    if (active) { active.state = view.state; pinTab(active); }
+    const pane = document.createElement("div");
+    pane.className = "code-editor-group code-group-empty";
+    pane.tabIndex = 0;
+    pane.dataset.empty = t("Откройте файл из дерева слева");
+    host.appendChild(pane);
+    const second = new EditorView({ parent: pane, state: EditorState.create({ extensions: [EditorState.readOnly.of(true), appearanceC.of(editorAppearance())] }) });
+    second.dom.style.height = "100%";
+    const close = document.createElement("button");
+    close.className = "code-group-close";
+    close.type = "button";
+    close.title = "Закрыть вторую группу редактора";
+    close.setAttribute("aria-label", close.title);
+    close.textContent = "×";
+    close.onclick = (e) => { e.stopPropagation(); closeSecondGroup(); };
+    pane.appendChild(close);
+    groups.push({ view: second, host: pane, tab: null });
+    pane.addEventListener("pointerdown", () => focusGroup(1), true);
+    pane.addEventListener("focusin", () => focusGroup(1));
+    focusGroup(1);
     host.hidden = false; empty.hidden = true;
     view.focus();
     groups.forEach((g) => g.view.requestMeasure());
@@ -427,6 +459,7 @@ export function mountCode(root: HTMLElement) {
     if (t && t.group !== currentGroup) focusGroup(t.group);
     active = t;
     groups[currentGroup].tab = t;
+    groups[currentGroup].host.classList.toggle("code-group-empty", !t);
     tabs.forEach((x) => x.btn.classList.toggle("active", x === t));
     const hasEditor = groups.some((g) => g.tab) || groups.length > 1;
     empty.hidden = hasEditor || !pipeEl.hidden;
@@ -476,6 +509,7 @@ export function mountCode(root: HTMLElement) {
     const group = groups[t.group];
     if (group.tab === t) {
       group.tab = null;
+      group.host.classList.toggle("code-group-empty", group === groups[1]);
       group.view.setState(EditorState.create({ extensions: EditorState.readOnly.of(true) }));
       if (active === t) { active = null; activate(tabs.find((x) => x.group === currentGroup) ?? null); }
     }

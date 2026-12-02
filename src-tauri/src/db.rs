@@ -55,6 +55,9 @@ pub struct DbProfile {
     /// off | require (encrypt, don't check the certificate) | verify
     #[serde(default = "default_tls")]
     pub tls: String,
+    /// Optional PEM CA certificate file for verified TLS.
+    #[serde(default)]
+    pub ca_file: String,
     #[serde(default)]
     pub readonly: bool,
     /// MongoDB: extra URI options ("authSource=admin&replicaSet=rs0")
@@ -144,6 +147,18 @@ async fn credentials(
 }
 
 #[tauri::command]
+pub async fn db_pick_ca(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    tauri::async_runtime::spawn_blocking(move || {
+        app.dialog().file().set_title("CA-сертификат базы данных")
+            .add_filter("Сертификат", &["pem", "crt", "cer"])
+            .blocking_pick_file()
+            .and_then(|f| f.into_path().ok())
+            .map(|p| p.to_string_lossy().into_owned())
+    }).await.map_err(err)
+}
+
+#[tauri::command]
 pub fn db_list() -> Result<Vec<DbProfile>, String> {
     load()
 }
@@ -158,6 +173,10 @@ pub fn db_save(profile: DbProfile, secret: Option<String>) -> Result<(), String>
     }
     if !["postgres", "mysql", "clickhouse", "redis", "mongodb"].contains(&profile.engine.as_str()) {
         return Err("неизвестный тип базы".into());
+    }
+    if !profile.ca_file.is_empty() {
+        if profile.tls != "verify" { return Err("CA можно указать только при проверке TLS".into()); }
+        ca_bytes(&profile)?;
     }
     if !profile.jump.is_empty() && !profile.jump.starts_with("id:") && !profile.jump.starts_with("alias:") {
         return Err("неизвестный jump-хост".into());
@@ -390,16 +409,32 @@ fn sql_read_only(sql: &str) -> Result<(), String> {
 
 // ---------- TLS (rustls, ring) ----------
 
-fn tls_config(verify: bool) -> rustls::ClientConfig {
+fn ca_bytes(p: &DbProfile) -> Result<Option<Vec<u8>>, String> {
+    if p.ca_file.is_empty() { return Ok(None); }
+    let bytes = std::fs::read(&p.ca_file).map_err(|e| format!("CA {}: {e}", p.ca_file))?;
+    use rustls::pki_types::pem::PemObject;
+    if rustls::pki_types::CertificateDer::pem_slice_iter(&bytes).next().transpose().map_err(err)?.is_none() {
+        return Err("CA: файл не содержит PEM-сертификат".into());
+    }
+    Ok(Some(bytes))
+}
+
+fn tls_config(verify: bool, ca: Option<&[u8]>) -> Result<rustls::ClientConfig, String> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let builder = rustls::ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
         .expect("ring supports the default protocol versions");
     if verify {
-        let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
-        builder.with_root_certificates(roots).with_no_client_auth()
+        use rustls::pki_types::pem::PemObject;
+        let mut roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
+        if let Some(ca) = ca {
+            for cert in rustls::pki_types::CertificateDer::pem_slice_iter(ca) {
+                roots.add(cert.map_err(err)?).map_err(err)?;
+            }
+        }
+        Ok(builder.with_root_certificates(roots).with_no_client_auth())
     } else {
-        builder.dangerous().with_custom_certificate_verifier(Arc::new(NoVerify(provider))).with_no_client_auth()
+        Ok(builder.dangerous().with_custom_certificate_verifier(Arc::new(NoVerify(provider))).with_no_client_auth())
     }
 }
 
@@ -473,7 +508,7 @@ async fn pg_connect(c: &Ctx, db: Option<&str>) -> Result<tokio_postgres::Client,
         Ok(client)
     } else {
         cfg.ssl_mode(tokio_postgres::config::SslMode::Require);
-        let tls = tokio_postgres_rustls::MakeRustlsConnect::new(tls_config(c.p.tls == "verify"));
+        let tls = tokio_postgres_rustls::MakeRustlsConnect::new(tls_config(c.p.tls == "verify", ca_bytes(&c.p)?.as_deref())?);
         let (client, conn) = cfg.connect(tls).await.map_err(e)?;
         tokio::spawn(async move {
             let _ = conn.await;
@@ -634,7 +669,9 @@ async fn my_connect(c: &Ctx, db: Option<&str>) -> Result<mysql_async::Conn, Stri
         opts = opts.pass(Some(c.pass.clone()));
     }
     if c.p.tls != "off" {
-        opts = opts.ssl_opts(Some(mysql_async::SslOpts::default().with_danger_accept_invalid_certs(c.p.tls == "require")));
+        let mut ssl = mysql_async::SslOpts::default().with_danger_accept_invalid_certs(c.p.tls == "require");
+        if let Some(ca) = ca_bytes(&c.p)? { ssl = ssl.with_root_certs(vec![ca.into()]); }
+        opts = opts.ssl_opts(Some(ssl));
     }
     let mut conn = tokio::time::timeout(CONNECT_TIMEOUT, mysql_async::Conn::new(opts))
         .await
@@ -808,10 +845,11 @@ async fn ch_query(c: &Ctx, q: &str, db: Option<&str>, params: &[(&str, &str)]) -
             qp.append_pair(&format!("param_{k}"), v);
         }
     }
-    let http = reqwest::Client::builder()
+    let mut http_builder = reqwest::Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
-        .danger_accept_invalid_certs(c.p.tls == "require")
-        .build()
+        .danger_accept_invalid_certs(c.p.tls == "require");
+    if let Some(ca) = ca_bytes(&c.p)? { http_builder = http_builder.add_root_certificate(reqwest::Certificate::from_pem(&ca).map_err(err)?); }
+    let http = http_builder.build()
         .map_err(err)?;
     let mut req = http.post(url).body(q.to_string());
     if !c.user.is_empty() {
@@ -942,7 +980,9 @@ async fn redis_connect(c: &Ctx, db: i64) -> Result<redis::aio::MultiplexedConnec
     if c.p.tls == "require" {
         url.set_fragment(Some("insecure"));
     }
-    let client = redis::Client::open(url.as_str()).map_err(err)?;
+    let client = if let Some(ca) = ca_bytes(&c.p)? {
+        redis::Client::build_with_tls(url.as_str(), redis::TlsCertificates { client_tls: None, root_cert: Some(ca) }).map_err(err)?
+    } else { redis::Client::open(url.as_str()).map_err(err)? };
     tokio::time::timeout(CONNECT_TIMEOUT, client.get_multiplexed_async_connection())
         .await
         .map_err(|_| format!("Redis {}:{}: нет ответа за {} с", c.p.host, c.p.port, CONNECT_TIMEOUT.as_secs()))?
@@ -1171,6 +1211,12 @@ async fn mongo_client(c: &Ctx) -> Result<mongodb::Client, String> {
     ];
     if c.p.tls != "off" {
         q.push("tls=true".into());
+        if !c.p.ca_file.is_empty() {
+            ca_bytes(&c.p)?;
+            let mut ca_url = tauri::Url::parse("http://localhost").map_err(err)?;
+            ca_url.query_pairs_mut().append_pair("tlsCAFile", &c.p.ca_file);
+            q.push(ca_url.query().unwrap_or_default().to_string());
+        }
         if c.p.tls == "require" {
             q.push("tlsAllowInvalidCertificates=true".into());
         }

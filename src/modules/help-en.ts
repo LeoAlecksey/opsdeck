@@ -56,6 +56,8 @@ export const HELP_EN: Record<string, { title: string; html: string }> = {
       <p>OpsDeck keeps its own kubeconfig copies (a file per context) and doesn't touch your ~/.kube/config. Tables update live (watch).</p>
       <h4>What's where</h4>
       <ul>
+
+        <li><b>+ YAML</b> above the table creates resources from one or more YAML documents (separate with <code>---</code>) in the selected cluster. The current namespace is used when omitted; 🔒 blocks applying.</li>
         <li><b>Diagnostics</b> (at the top of the resource list), computed from what your kubeconfig can read — nothing is installed in the cluster:
           <b>Problems</b> — what is broken now: CrashLoopBackOff, OOMKilled, image pull errors, pods that cannot be scheduled (with the reason), unfinished rollouts, failed Jobs, pods stuck in Terminating (which finalizers hold them), references to missing ConfigMaps/Secrets/PVCs, services without pods or ready endpoints, Ingresses to a missing service or port. Pods of one app with the same trouble are one row (×N).
           <b>Checks</b> — best practices of the templates: privileged, hostPID/hostNetwork, the docker/containerd socket, dangerous capabilities, the latest tag, missing probes, a single replica, no PodDisruptionBudget, no requests/limits — each with “How to fix”. A row opens the explanation, “Open the object” and “⇢ AI”. System namespaces (kube-system…) are hidden by a checkbox. Secret values never reach the diagnostics: the backend sends only names.</li>
@@ -258,6 +260,8 @@ export const HELP_EN: Record<string, { title: string; html: string }> = {
       <p>Connections to PostgreSQL, MySQL/MariaDB, ClickHouse, Redis and MongoDB: address, port, login. The password is kept in the system keyring or taken from a KeePass or Passbolt entry. On the left — the structure: databases → schemas → tables → columns and indexes (for Redis — db and keys, for MongoDB — collections, fields and indexes). On the right — the query editor and the result.</p>
       <h4>What's where</h4>
       <ul>
+
+        <li><b>CA certificate</b> — with verified TLS, select your CA PEM file. Keep it available at the selected path; with an SSH tunnel use “TLS, do not verify certificate”.</li>
         <li><b>＋</b> — a new connection. <b>Save and check</b> shows the server version or the error right away.</li>
         <li><b>Via SSH host (jump)</b> — if the database is reachable only from a bastion: pick a host from the SSH profiles or <code>~/.ssh/config</code> (its <code>ProxyJump</code> and key apply there), and OpsDeck opens an <code>ssh -L</code> tunnel itself. Key login is needed, as on the monitoring board; encryption “verify” does not work through the tunnel — choose “require”.</li>
         <li>Hover a connection: <b>↻</b> — reload the structure, <b>✎</b> — edit, <b>×</b> — delete.</li>

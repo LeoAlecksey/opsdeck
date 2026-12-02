@@ -25,6 +25,8 @@ test.describe("notes", () => {
     await editor.press("End");
     await editor.pressSequentially("\nНовая строка");
     await expect(page.locator("section.view.note-dirty"), "turquoise frame while unsaved").toHaveCount(1);
+    expect(await editor.evaluate(el => getComputedStyle(el).outlineStyle)).toBe("none");
+    expect(await editor.evaluate(el => getComputedStyle(el).boxShadow)).toBe("none");
     await page.keyboard.press("Control+KeyS");
     expect((await app.called("note_write")).args.content as string).toContain("Новая строка");
     await expect(page.locator("section.view.note-dirty"), "the frame goes away after saving").toHaveCount(0);

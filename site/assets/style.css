@@ -1,3 +1,5 @@
+@font-face { font-family: "Unbounded"; src: url("fonts/unbounded-latin-700-normal.woff2") format("woff2"); font-style: normal; font-weight: 700; font-display: swap; }
+@font-face { font-family: "Unbounded"; src: url("fonts/unbounded-latin-500-normal.woff2") format("woff2"); font-style: normal; font-weight: 500; font-display: swap; }
 /* OpsDeck site: same palette as the app */
 :root {
   --bg: #0f1117;
@@ -17,13 +19,15 @@
 * { box-sizing: border-box; }
 html { scroll-behavior: smooth; scroll-padding-top: 72px; }
 body { margin: 0; background: var(--bg); color: var(--text);
-  font: 16px/1.6 "Inter", system-ui, -apple-system, "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; }
+  font: 16px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; }
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
 code, kbd { font: 0.88em "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; }
 code { background: var(--panel-2); padding: 2px 6px; border-radius: 5px; word-break: break-word; }
 kbd { display: inline-block; padding: 1px 7px; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 6px; background: var(--panel); white-space: nowrap; }
-h1, h2, h3 { line-height: 1.2; margin: 0 0 12px; letter-spacing: -0.01em; }
+h1, h2, h3 { font-family: "Unbounded", system-ui, sans-serif; line-height: 1.25; margin: 0 0 12px; letter-spacing: -0.02em; }
+h1 { font-weight: 700; }
+h2, h3 { font-weight: 500; }
 h2 { font-size: clamp(26px, 3.4vw, 36px); }
 h3 { font-size: 19px; }
 p { margin: 0 0 14px; }
@@ -33,7 +37,7 @@ p { margin: 0 0 14px; }
 /* top bar */
 .top { position: sticky; top: 0; z-index: 20; background: rgba(15, 17, 23, .86); backdrop-filter: blur(10px); border-bottom: 1px solid var(--border); }
 .top .wrap { display: flex; align-items: center; gap: 22px; height: 60px; }
-.brand { display: flex; align-items: center; gap: 10px; color: var(--text); font-weight: 700; font-size: 18px; }
+.brand { display: flex; align-items: center; gap: 10px; color: var(--text); font: 700 16px/1.2 "Unbounded", system-ui, sans-serif; white-space: nowrap; }
 .brand img { width: 28px; height: 28px; border-radius: 7px; }
 .brand:hover { text-decoration: none; }
 .nav { display: flex; gap: 18px; margin-left: auto; font-size: 14.5px; }
@@ -53,15 +57,15 @@ button.btn { font: inherit; cursor: pointer; }
 .donate iframe { display: block; width: 330px; max-width: 100%; border: 0; border-radius: 12px; }
 
 /* hero */
-.hero { padding: 72px 0 40px; text-align: center; }
-.hero .badge { display: inline-block; font-size: 13px; color: var(--accent); border: 1px solid #2c5f57; background: #12201f; padding: 4px 12px; border-radius: 999px; margin-bottom: 18px; }
-.hero h1 { font-size: clamp(34px, 5.6vw, 58px); margin-bottom: 16px; }
-.hero h1 span { color: var(--accent); }
-.hero .lead { font-size: clamp(17px, 2vw, 20px); color: var(--muted); max-width: 760px; margin: 0 auto 28px; }
-.hero .actions { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; margin-bottom: 14px; }
+.hero { padding: clamp(48px, 7vw, 96px) 20px 56px; text-align: left; }
+.hero .badge { display: block; width: fit-content; font-size: 13px; color: var(--accent); margin-bottom: 20px; }
+.hero h1 { font-size: clamp(30px, 4.8vw, 56px); max-width: 1050px; margin-bottom: 24px; }
+.hero h1 span { color: inherit; }
+.hero .lead { font-size: clamp(17px, 1.8vw, 19px); color: var(--muted); max-width: 72ch; margin: 0 0 28px; }
+.hero .actions { display: flex; gap: 12px; justify-content: flex-start; flex-wrap: wrap; margin-bottom: 14px; }
 .hero .platforms { font-size: 14px; color: var(--muted); }
 .shot { display: block; width: 100%; height: auto; border-radius: var(--radius); border: 1px solid var(--border); box-shadow: 0 24px 70px rgba(0, 0, 0, .55); cursor: zoom-in; background: var(--panel); }
-.hero .shot { margin-top: 40px; }
+.hero .shot { margin-top: clamp(32px, 5vw, 56px); }
 
 /* sections */
 section { padding: 64px 0; border-top: 1px solid var(--border); }
@@ -112,4 +116,24 @@ footer a { color: var(--text); }
   .top .wrap { gap: 12px; }
   .nav { gap: 12px; font-size: 14px; }
   .nav .hide-xs { display: none; }
+}
+
+/* Focus and small-screen navigation */
+a:focus-visible, button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+@media (max-width: 700px) {
+  .top .wrap { padding: 0 14px; }
+  .nav { gap: 10px; }
+  .nav a[href^="https://github.com"], .nav a[href="#start"] { display: none; }
+  .brand { flex: none; }
+  .hero .shot { height: 330px; object-fit: cover; object-position: left top; }
+  .hero { padding-top: 44px; }
+  .hero h1 { font-size: clamp(27px, 7vw, 38px); }
+  .hero .platforms { line-height: 1.5; }
+}
+@media (max-width: 390px) {
+  .nav { gap: 8px; font-size: 12px; }
+  .brand { font-size: 13px; gap: 6px; }
+  .brand img { width: 24px; height: 24px; }
+  .lang { padding: 3px 6px; }
 }

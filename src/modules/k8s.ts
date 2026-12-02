@@ -368,6 +368,7 @@ export function mountK8s(root: HTMLElement) {
         <span class="spacer"></span>
         <span class="count muted"></span>
         <label class="muted auto" title="Живое обновление (watch): изменения в кластере появляются сразу"><input type="checkbox" class="auto-cb" checked /> live</label>
+        <button class="ghost" data-act="create-yaml" title="Создать ресурсы из YAML в этом кластере">+ YAML</button>
         <button class="icon" data-act="refresh" title="Обновить">${icon("refresh", 16)}</button>
         <button data-act="shell" title="Терминал с KUBECONFIG этого контекста (kubectl, helm, k9s)">${icon("k8s", 16)} Терминал</button>
         ${helpBtn("k8s")}
@@ -405,6 +406,16 @@ export function mountK8s(root: HTMLElement) {
         <div class="drawer-body"></div>
       </div>
     </div>
+    <dialog class="k8s-create-dialog">
+      <form method="dialog">
+        <h3>Применить YAML к кластеру</h3>
+        <p class="muted k8s-create-target"></p>
+        <p class="muted">Вставьте один или несколько ресурсов, разделённых строкой ---.</p>
+        <textarea class="k8s-create-editor" spellcheck="false" aria-label="YAML ресурсов" placeholder="apiVersion: v1&#10;kind: ConfigMap&#10;metadata:&#10;  name: example&#10;data:&#10;  key: value"></textarea>
+        <p class="err k8s-create-error" role="alert"></p>
+        <div class="actions"><button value="cancel">Закрыть</button><button class="primary" value="apply">Применить к кластеру</button></div>
+      </form>
+    </dialog>
     <dialog class="import-dialog">
       <form method="dialog">
         <h3>Добавить кластеры в OpsDeck</h3>
@@ -523,6 +534,7 @@ export function mountK8s(root: HTMLElement) {
     const ro = isReadonly();
     root.classList.toggle("readonly", ro);
     $("[data-act=shell]").toggleAttribute("disabled", ro);
+    $("[data-act=create-yaml]").toggleAttribute("disabled", ro || !ctx);
     $("[data-act=shell]").title = ro ? "В режиме только чтения терминал с kubectl отключён" : "Терминал с KUBECONFIG этого контекста (kubectl, helm, k9s)";
   }
 
@@ -2112,6 +2124,33 @@ export function mountK8s(root: HTMLElement) {
 
   // ----- toolbar / timers -----
 
+  const createDialog = root.querySelector<HTMLDialogElement>(".k8s-create-dialog")!;
+  const createEditor = createDialog.querySelector<HTMLTextAreaElement>(".k8s-create-editor")!;
+  const createError = createDialog.querySelector<HTMLElement>(".k8s-create-error")!;
+  $("[data-act=create-yaml]").onclick = () => {
+    if (!ctx || isReadonly()) return;
+    createDialog.querySelector<HTMLElement>(".k8s-create-target")!.textContent = `${t("Кластер")}: ${ctx.context} · ${t("Namespace")}: ${nsSel.value || ctx.namespace || "default"}`;
+    createError.textContent = "";
+    createDialog.showModal();
+    createEditor.focus();
+  };
+  createEditor.addEventListener("keydown", (e) => {
+    if (e.key === "Tab") { e.preventDefault(); createEditor.setRangeText("  ", createEditor.selectionStart, createEditor.selectionEnd, "end"); }
+  });
+  createDialog.addEventListener("close", async () => {
+    if (createDialog.returnValue !== "apply") return;
+    if (!ctx || isReadonly()) return;
+    const target = ref(), namespace = nsSel.value || ctx.namespace || "default";
+    try {
+      const applied = await invoke<string[]>("k8s_create_yaml", { ctx: target, namespace, yaml: createEditor.value });
+      toast(`${t("Применено ресурсов")}: ${applied.length}`);
+      createEditor.value = "";
+      await refresh();
+    } catch (e) {
+      createError.textContent = String(e);
+      createDialog.showModal();
+    }
+  });
   $("[data-act=refresh]").onclick = () => { startWatch(); loadMetrics(); };
   $("[data-act=close-drawer]").onclick = closeDrawer;
   $("[data-act=shell]").onclick = () => ctx && kubectlTab(`⎈ ${ctx.context}${nsSel.value ? "/" + nsSel.value : ""}`, [], nsSel.value || undefined);

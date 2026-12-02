@@ -317,6 +317,7 @@
         <h3>Kubernetes</h3>
         <p>Live resource tables in the spirit of Lens: they update by themselves, with CPU and RAM from metrics-server.</p>
         <ul>
+          <li><b>+ YAML</b> creates resources from one or several manifests in the selected cluster.</li>
           <li><b>＋</b> at the top left adds a cluster: pick contexts from <code>~/.kube/config</code>, paste YAML or drop a file onto the window. Your <code>~/.kube/config</code> is not changed.</li>
           <li>Click a row for the bottom panel: logs (for a deployment — from all pods at once), details with links, YAML with apply.</li>
           <li>Shell, port-forward, scale, restart, Helm rollback, Argo CD sync — buttons on the right.</li>
@@ -427,6 +428,7 @@
       <div class="text">
         <h3>Databases</h3>
         <ul>
+          <li>Verified TLS can use your own PEM CA certificate.</li>
           <li>PostgreSQL, MySQL/MariaDB, ClickHouse, Redis and MongoDB. <b>＋</b> — new connection; “Save and test” shows the server version or the error right away.</li>
           <li>The database structure is on the left, double-click a table for its first rows. <kbd>Ctrl+Enter</kbd> runs the query.</li>
           <li>Copy results as CSV or JSON; history keeps the last 50 queries.</li>

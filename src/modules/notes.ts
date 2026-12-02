@@ -30,7 +30,7 @@ export function mountNotes(root: HTMLElement) {
   root.classList.add("notes");
   root.innerHTML = `
     <aside class="notes-side">
-      <div class="side-head"><button class="ghost vault-btn" data-a="vaults" title="Хранилища: переключить, создать новое, открыть папку"><span class="vault-name">Заметки</span> ▾</button>
+      <div class="side-head notes-vault-head"><button class="ghost vault-btn" data-a="vaults" title="Хранилища: переключить, создать новое, открыть папку"><span class="vault-name">Заметки</span> ▾</button>
         <span class="row">
           <button class="icon" data-a="daily" title="Заметка на сегодня">${icon("calendar", 16)}</button>
           <button class="icon" data-a="new" title="Новая заметка">${icon("plus", 16)}</button>
@@ -43,14 +43,15 @@ export function mountNotes(root: HTMLElement) {
     </aside>
     <div class="notes-main">
       <div class="notes-bar">
-        <strong class="note-path muted">${i18nT("выберите заметку")}</strong><span class="dirty" hidden>●</span>
-        <span class="spacer"></span>
+        <div class="notes-document-title"><strong class="note-path muted">${i18nT("выберите заметку")}</strong><span class="dirty" hidden title="Есть несохранённые изменения">●</span></div>
+        <div class="notes-actions">
         <button class="ghost" data-a="task" disabled title="Вставить задачу: срок, напоминание, приоритет, теги">${icon("plus", 16)} Задача</button>
         <div class="seg"><button data-m="edit">Редактор</button><button data-m="view">Просмотр</button></div>
         <button class="ghost" data-a="mention" disabled></button>
-        <button data-a="save" title="Ctrl+S" disabled>Сохранить</button>
+        <button class="primary" data-a="save" title="Ctrl+S" disabled>Сохранить</button>
         ${helpBtn("notes")}
         <button class="ghost" data-a="obsidian" disabled title="Открыть эту заметку в приложении Obsidian">Obsidian ↗</button>
+        </div>
       </div>
       <div class="note-tags" hidden></div>
       <div class="notes-placeholder" hidden></div>
@@ -96,7 +97,7 @@ export function mountNotes(root: HTMLElement) {
     if (vault.notes.length === 0) {
       ph.innerHTML = `
         <div class="notes-empty-state">
-          <div class="empty-icon">📝</div>
+          <div class="empty-icon" aria-hidden="true">${icon("notes", 24)}</div>
           <h3>${i18nT("В хранилище пока нет заметок")}</h3>
           <p class="muted">${i18nT("В этой папке пока нет файлов .md. Создайте первую заметку:")}</p>
           <button type="button" class="primary" data-a="fix-new">${i18nT("＋ Новая заметка")}</button>
@@ -104,7 +105,7 @@ export function mountNotes(root: HTMLElement) {
     } else {
       ph.innerHTML = `
         <div class="notes-empty-state">
-          <div class="empty-icon">📝</div>
+          <div class="empty-icon" aria-hidden="true">${icon("notes", 24)}</div>
           <p class="muted">${i18nT("Выберите заметку в списке слева или нажмите ＋ для создания новой.")}</p>
         </div>`;
     }
@@ -160,7 +161,7 @@ export function mountNotes(root: HTMLElement) {
       ph.hidden = false;
       ph.innerHTML = `
         <div class="notes-empty-state notes-error-state">
-          <div class="empty-icon">📁</div>
+          <div class="empty-icon" aria-hidden="true">${icon("folder", 24)}</div>
           <h3>${i18nT("Папка с заметками не найдена")}</h3>
           <p class="muted notes-err-text">${esc(String(e))}</p>
           <div class="row">

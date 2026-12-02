@@ -193,6 +193,13 @@ window.addEventListener("keydown", (e) => {
   window.dispatchEvent(new CustomEvent("opsdeck-shortcut", { detail: def.id }));
 }, true);
 
+const sidebarTop = document.createElement("div");
+const sidebarScroll = document.createElement("div");
+const sidebarBottom = document.createElement("div");
+sidebarTop.className = "sidebar-top";
+sidebarScroll.className = "sidebar-scroll";
+sidebarBottom.className = "sidebar-bottom";
+sidebar.append(sidebarTop, sidebarScroll, sidebarBottom);
 for (const v of views) {
   const btn = document.createElement("button");
   btn.dataset.view = v.id;
@@ -206,14 +213,14 @@ for (const v of views) {
     mods.title = "Модули";
     mods.innerHTML = icon("grid", 20);
     mods.onclick = (e) => { e.stopPropagation(); toggleModulesMenu(mods); };
-    sidebar.appendChild(mods);
+    sidebarBottom.appendChild(mods);
     btn.classList.add("bottom");
   }
-  sidebar.appendChild(btn);
+  (v.bottom ? sidebarBottom : sidebarScroll).appendChild(btn);
   if (isOn(v.id) && mountAtStart(v.id)) ensure(v.id);
 }
 // метка окружения над разделами (когда окружений несколько)
-if (!POP) mountProfileBadge(sidebar);
+if (!POP) mountProfileBadge(sidebarTop);
 
 // правый клик по иконке модуля: вынести его в отдельное окно
 let closeViewMenu: (() => void) | null = null;
@@ -320,8 +327,8 @@ try {
   const saved: string[] = JSON.parse(localStorage.getItem(ORDER_KEY) || "[]");
   const byId = new Map(movable().map((b) => [b.dataset.view!, b]));
   // saved ones first in their order; views added in later versions keep their default place after them
-  for (const id of saved) { const b = byId.get(id); if (b) sidebar.insertBefore(b, bottomBtn); }
-  for (const b of movable()) if (!saved.includes(b.dataset.view!)) sidebar.insertBefore(b, bottomBtn);
+  for (const id of saved) { const b = byId.get(id); if (b) sidebarScroll.appendChild(b); }
+  for (const b of movable()) if (!saved.includes(b.dataset.view!)) sidebarScroll.appendChild(b);
 } catch { /* broken value: default order */ }
 
 // pointer-based (HTML5 drag-and-drop is unreliable inside the Tauri webview)
@@ -340,7 +347,7 @@ sidebar.addEventListener("pointerdown", (e) => {
     }
     const others = movable().filter((b) => b !== btn);
     const before = others.find((b) => { const r = b.getBoundingClientRect(); return ev.clientY < r.top + r.height / 2; });
-    sidebar.insertBefore(btn, before ?? bottomBtn);
+    sidebarScroll.insertBefore(btn, before ?? null);
   };
   const up = () => {
     window.removeEventListener("pointermove", move);
