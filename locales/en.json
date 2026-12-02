@@ -2373,5 +2373,14 @@
  "Откройте проект": "Open a project",
  "Выберите папку проекта на панели слева, затем откройте файл.": "Choose a project folder in the sidebar, then open a file.",
  "Ctrl+P — быстрый поиск файла · Ctrl+S — сохранить": "Ctrl+P \u2014 find a file \u00b7 Ctrl+S \u2014 save",
- "Есть несохранённые изменения": "Unsaved changes"
+ "Есть несохранённые изменения": "Unsaved changes",
+ "CA-сертификат (PEM)": "CA certificate (PEM)",
+ "Системные корневые сертификаты": "System root certificates",
+ "Убрать CA": "Remove CA",
+ "Применить YAML к кластеру": "Apply YAML to cluster",
+ "Вставьте один или несколько ресурсов, разделённых строкой ---.": "Paste one or more resources separated by ---.",
+ "Применить к кластеру": "Apply to cluster",
+ "Создать ресурсы из YAML в этом кластере": "Create resources from YAML in this cluster",
+ "YAML ресурсов": "Resource YAML",
+ "Применено ресурсов": "Resources applied"
 }

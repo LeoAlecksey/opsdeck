@@ -11,7 +11,7 @@ import { natCmp } from "./natsort";
 
 type Profile = {
   id: string; name: string; group: string; engine: string; host: string; port: number; database: string;
-  username: string; auth: string; keepass_entry: string; passbolt_entry: string; gopass_entry?: string; tls: string; readonly: boolean; options: string; jump?: string;
+  username: string; auth: string; keepass_entry: string; passbolt_entry: string; gopass_entry?: string; tls: string; ca_file?: string; readonly: boolean; options: string; jump?: string;
 };
 type DbNode = { name: string; kind: string; detail: string; leaf: boolean; query: string | null };
 type Result = {
@@ -82,6 +82,7 @@ export function mountDb(root: HTMLElement) {
           <label data-s="db"><span class="db-label">База</span> <input name="database" spellcheck="false" /></label>
           <label style="grid-column: 1 / -1" title="База видна только с бастиона: OpsDeck поднимет туннель ssh -L через выбранный хост (вход по ключу, как в мониторинге). Хосты — из профилей SSH и ~/.ssh/config">Через SSH-хост (jump) <select name="jump"><option value="">напрямую</option></select></label>
           <label>Шифрование <select name="tls">${Object.entries(TLS).map(([k, v]) => `<option value="${k}">${v}</option>`).join("")}</select></label>
+          <label data-s="ca">CA-сертификат (PEM) <span class="row"><input name="ca_file" readonly placeholder="Системные корневые сертификаты" /><button type="button" data-a="pick-ca">Выбрать…</button><button type="button" class="icon" data-a="clear-ca" title="Убрать CA">×</button></span></label>
         </div>
         <label data-s="options">Доп. параметры URI (MongoDB) <input name="options" spellcheck="false" placeholder="authSource=admin&replicaSet=rs0" /></label>
         <label>Учётные данные <select name="auth">${Object.entries(AUTH).map(([k, v]) => `<option value="${k}">${v}</option>`).join("")}</select></label>
@@ -130,6 +131,7 @@ export function mountDb(root: HTMLElement) {
     const a = f("auth").value;
     form.querySelector(".db-label")!.textContent = e.db;
     f("database").placeholder = e.dbHint;
+    form.querySelector<HTMLElement>("[data-s=ca]")!.hidden = f("tls").value !== "verify";
     form.querySelector<HTMLElement>("[data-s=options]")!.hidden = f("engine").value !== "mongodb";
     form.querySelector<HTMLElement>("[data-s=keepass]")!.hidden = a !== "keepass";
     form.querySelector<HTMLElement>("[data-s=passbolt]")!.hidden = a !== "passbolt";
@@ -154,9 +156,14 @@ export function mountDb(root: HTMLElement) {
     lastEngine = f("engine").value;
     syncForm();
   };
+  form.querySelector<HTMLElement>("[data-a=pick-ca]")!.onclick = async () => {
+    try { const path = await invoke<string | null>("db_pick_ca"); if (path) f("ca_file").value = path; } catch (e) { toast(String(e), "err"); }
+  };
+  form.querySelector<HTMLElement>("[data-a=clear-ca]")!.onclick = () => { f("ca_file").value = ""; };
   f("tls").onchange = () => {
     const e = ENGINES[f("engine").value];
     if (e.tlsPort && [e.port, e.tlsPort].includes(Number(f("port").value))) f("port").value = String(f("tls").value !== "off" ? e.tlsPort : e.port);
+    syncForm();
   };
   f("auth").onchange = syncForm;
   const setBound = (id: string, label?: string) => {
@@ -207,6 +214,7 @@ export function mountDb(root: HTMLElement) {
     lastEngine = f("engine").value;
     f("port").value = String(p?.port ?? ENGINES[f("engine").value].port);
     f("tls").value = p?.tls ?? "off";
+    f("ca_file").value = p?.ca_file ?? "";
     f("auth").value = p?.auth ?? "password";
     f("readonly").checked = p?.readonly ?? false;
     setBound(p?.keepass_entry ?? "");
@@ -227,7 +235,7 @@ export function mountDb(root: HTMLElement) {
       name: f("name").value.trim(), group: f("group").value.trim(), engine: f("engine").value,
       host: f("host").value.trim(), port: Number(f("port").value) || ENGINES[f("engine").value].port,
       database: f("database").value.trim(), username: f("username").value.trim(), auth,
-      keepass_entry: auth === "keepass" ? boundEntry : "", passbolt_entry: auth === "passbolt" ? pbEntry : "", gopass_entry: auth === "gopass" ? gpEntry : "", tls: f("tls").value, readonly: f("readonly").checked,
+      keepass_entry: auth === "keepass" ? boundEntry : "", passbolt_entry: auth === "passbolt" ? pbEntry : "", gopass_entry: auth === "gopass" ? gpEntry : "", tls: f("tls").value, ca_file: f("tls").value === "verify" ? f("ca_file").value : "", readonly: f("readonly").checked,
       options: f("engine").value === "mongodb" ? f("options").value.trim() : "",
       jump: f("jump").value,
     };

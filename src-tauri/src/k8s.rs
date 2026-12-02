@@ -740,6 +740,56 @@ pub async fn k8s_apply_yaml(
     Ok(())
 }
 
+/// Apply one or more new resource manifests to the selected context. Resolve each GVK from
+/// discovery so CRDs and non-default API versions work without a hard-coded plural map.
+#[tauri::command]
+pub async fn k8s_create_yaml(
+    state: State<'_, K8sState>, ctx: Ctx, namespace: Option<String>, yaml: String,
+) -> Result<Vec<String>, String> {
+    use kube::{core::discovery::Scope, discovery::Discovery};
+    ensure_writable(&ctx)?;
+    let docs: Vec<Value> = serde_yaml_ng::Deserializer::from_str(&yaml)
+        .map(|doc| Value::deserialize(doc).map_err(|e| format!("YAML: {e}")))
+        .collect::<Result<_, _>>()?;
+    if docs.is_empty() { return Err("YAML пустой".into()); }
+    let client = client(&state, &ctx).await?;
+    let discovery = Discovery::new(client.clone()).run().await.map_err(err)?;
+    let mut prepared = Vec::new();
+    for (i, value) in docs.into_iter().enumerate() {
+        if value.is_null() { continue; }
+        let n = i + 1;
+        let version = value["apiVersion"].as_str().ok_or_else(|| format!("Документ {n}: apiVersion отсутствует"))?;
+        let kind = value["kind"].as_str().ok_or_else(|| format!("Документ {n}: kind отсутствует"))?;
+        let name = value["metadata"]["name"].as_str().ok_or_else(|| format!("Документ {n}: metadata.name отсутствует"))?.to_string();
+        let (group, version) = version.rsplit_once('/').unwrap_or(("", version));
+        let gvk = GroupVersionKind::gvk(group, version, kind);
+        let (resource, caps) = discovery.resolve_gvk(&gvk)
+            .ok_or_else(|| format!("Документ {n}: ресурс {kind} ({version}) не найден в кластере"))?;
+        let ns = if caps.scope == Scope::Namespaced {
+            Some(value["metadata"]["namespace"].as_str().map(str::to_string)
+                .or_else(|| namespace.clone().filter(|s| !s.is_empty()))
+                .unwrap_or_else(|| "default".into()))
+        } else { None };
+        let mut value = value;
+        if let Some(ns) = &ns { value["metadata"]["namespace"] = Value::String(ns.clone()); }
+        prepared.push((n, resource, ns, name, value));
+    }
+    if prepared.is_empty() { return Err("YAML не содержит ресурсов".into()); }
+    let mut applied = Vec::new();
+    for (n, resource, ns, name, value) in prepared {
+        let api: Api<DynamicObject> = match &ns {
+            Some(ns) => Api::namespaced_with(client.clone(), ns, &resource),
+            None => Api::all_with(client.clone(), &resource),
+        };
+        let params = PatchParams::apply("opsdeck").force();
+        api.patch(&name, &params, &Patch::Apply(&value)).await.map_err(|e| {
+            format!("Документ {n} ({}/{}): {e}. Уже применено: {}", resource.kind, name, applied.len())
+        })?;
+        applied.push(format!("{}/{}{}", resource.kind, name, ns.map(|s| format!(" ({s})")).unwrap_or_default()));
+    }
+    Ok(applied)
+}
+
 #[tauri::command]
 pub async fn k8s_delete(
     state: State<'_, K8sState>,

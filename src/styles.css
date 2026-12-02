@@ -1320,9 +1320,9 @@ body.popout .popout-btn { display: none; }
 /* notes: unsaved changes — a turquoise frame around the note until it is saved */
 /* unsaved note: a frame all around, drawn over the editor (an inset shadow was covered by it) */
 .notes-main { position: relative; }
-.note-dirty .notes-main::after { content: ""; position: absolute; inset: 0; border: 2px solid var(--accent); border-radius: 4px; pointer-events: none; z-index: 2; }
+.note-dirty .notes-main::after { content: ""; position: absolute; inset: 2px; border: 2px solid var(--accent); border-radius: 4px; pointer-events: none; z-index: 2; box-sizing: border-box; }
 /* the editor fills the pane: no focus ring of its own (it looked like a half frame that never went away) */
-.note-editor:focus { box-shadow: none; border-color: transparent; }
+.note-editor, .note-editor:focus, .note-editor:focus-visible { box-sizing: border-box; border: 0; outline: 0; box-shadow: none; }
 
 /* IDE git graph: a new branch has no line of its own until its first commit */
 .cg-hint { margin: 6px 8px 8px; padding: 8px 10px; font-size: 12px; color: var(--muted); border: 1px dashed var(--border); border-radius: 6px; line-height: 1.5; }
@@ -1701,3 +1701,8 @@ textarea:focus-visible, input[type=checkbox]:focus-visible, input[type=radio]:fo
 .code-group-close:hover { color: var(--text); background: var(--panel-2); }
 
 .code-group-empty::after { content: attr(data-empty); position: absolute; left: 0; right: 0; top: 45%; text-align: center; color: var(--muted); pointer-events: none; }
+
+.k8s-create-dialog { width: min(800px, calc(100vw - 32px)); }
+.k8s-create-dialog form { display: flex; flex-direction: column; gap: 10px; }
+.k8s-create-dialog .k8s-create-editor { width: 100%; min-height: 45vh; box-sizing: border-box; resize: vertical; font: 13px/1.5 monospace; padding: 12px; }
+.k8s-create-dialog .k8s-create-error { min-height: 1em; margin: 0; white-space: pre-wrap; }
