@@ -207,10 +207,12 @@ sidebarToggle.className = "sidebar-toggle";
 sidebarToggle.innerHTML = `<span class="sidebar-toggle-icon" aria-hidden="true">☰</span><span class="sidebar-label">Развернуть панель</span>`;
 function updateSidebarToggle() {
   const expanded = sidebarMode() === "expanded";
-  sidebarToggle.title = expanded ? "Свернуть панель" : "Развернуть панель";
-  sidebarToggle.setAttribute("aria-label", sidebarToggle.title);
+  const label = expanded ? "Свернуть панель" : "Развернуть панель";
+  sidebarToggle.dataset.sidebarTitle = label;
+  sidebarToggle.setAttribute("aria-label", label);
   sidebarToggle.setAttribute("aria-expanded", String(expanded));
-  sidebarToggle.querySelector(".sidebar-label")!.textContent = sidebarToggle.title;
+  sidebarToggle.querySelector(".sidebar-label")!.textContent = label;
+  syncSidebarTooltips();
 }
 sidebarToggle.onclick = () => setSidebarMode(sidebarMode() === "expanded" ? "compact" : "expanded");
 window.addEventListener("sidebar-mode-changed", updateSidebarToggle);
@@ -239,6 +241,23 @@ for (const v of views) {
 }
 // метка окружения над разделами (когда окружений несколько)
 if (!POP) mountProfileBadge(sidebarTop);
+
+// Native tooltips are useful for icon-only navigation, but cover the labels once expanded.
+function syncSidebarTooltips() {
+  const expanded = window.innerWidth >= 760 && (sidebarMode() === "expanded"
+    || (sidebarMode() === "auto" && (sidebar.matches(":hover") || sidebar.matches(":focus-within"))));
+  sidebar.querySelectorAll<HTMLButtonElement>("button").forEach((button) => {
+    if (button.dataset.sidebarTitle === undefined) button.dataset.sidebarTitle = button.title;
+    button.title = expanded ? "" : button.dataset.sidebarTitle;
+  });
+}
+sidebar.addEventListener("pointerenter", syncSidebarTooltips);
+sidebar.addEventListener("pointerleave", syncSidebarTooltips);
+sidebar.addEventListener("focusin", syncSidebarTooltips);
+sidebar.addEventListener("focusout", () => setTimeout(syncSidebarTooltips, 0));
+window.addEventListener("resize", syncSidebarTooltips);
+window.addEventListener("sidebar-mode-changed", syncSidebarTooltips);
+syncSidebarTooltips();
 
 // правый клик по иконке модуля: вынести его в отдельное окно
 let closeViewMenu: (() => void) | null = null;

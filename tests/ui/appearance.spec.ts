@@ -56,6 +56,10 @@ test("sidebar modes keep labels, controls and preference across window sizes", a
   await page.locator(".sidebar-mode").selectOption("expanded");
   await expect.poll(width).toBe(200);
   await expect(page.locator('#sidebar [data-view="terminal"] .sidebar-label')).toBeVisible();
+  const iconCenters = await page.locator("#sidebar .sidebar-scroll button:visible svg").evaluateAll((icons) =>
+    icons.map((icon) => Math.round(icon.getBoundingClientRect().left + icon.getBoundingClientRect().width / 2)));
+  expect(new Set(iconCenters).size, "module icons share one vertical axis").toBe(1);
+  await expect(page.locator('#sidebar [data-view="vault"]')).toHaveAttribute("title", "");
   await page.setViewportSize({ width: 700, height: 400 });
   await expect.poll(width).toBe(60);
   await expect(page.locator("#sidebar .modules-btn")).toBeInViewport();
