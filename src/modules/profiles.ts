@@ -168,7 +168,7 @@ export function mountProfileBadge(sidebar: HTMLElement) {
   btn.className = "profile-badge";
   btn.title = t("Окружение: {}. Открыть другое или создать новое").replace("{}", name);
   btn.style.setProperty("--c", b.color || "var(--border-hover)");
-  btn.textContent = initials(name);
+  btn.innerHTML = `<span class="profile-initials">${esc(initials(name))}</span><span class="sidebar-label">${esc(name)}</span>`;
   btn.dataset.noI18n = "";
   btn.onclick = () => openProfilesDialog();
   sidebar.prepend(btn);

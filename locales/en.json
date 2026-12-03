@@ -1,4 +1,11 @@
 {
+ "Боковая панель": "Sidebar",
+ "Компактная — значки": "Compact — icons",
+ "С подписями": "With labels",
+ "Автораскрытие при наведении": "Expand on hover",
+ "Развернуть панель": "Expand sidebar",
+ "Свернуть панель": "Collapse sidebar",
+ "Кнопка вверху панели быстро разворачивает и сворачивает её. В узком окне панель становится компактной автоматически.": "The button at the top toggles the sidebar. In a narrow window, it becomes compact automatically.",
  "), интерпретаторы (": "), interpreters (",
  ") и необратимое (": ") and the irreversible (",
  "Что бы ни стояло в уровне, не выполнятся никогда: подстановки (": "Whatever the level, these never run: substitutions (",

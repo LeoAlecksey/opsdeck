@@ -17,6 +17,7 @@ import { listen } from "@tauri-apps/api/event";
 import { cleanPath } from "./paths";
 import { bindingFor, bindingLabel, bindingString, bindings, changedBinding, resetBindings, setBinding, SHORTCUTS } from "./keybindings";
 import { isMac } from "./mackeys";
+import { setSidebarMode, sidebarMode, type SidebarMode } from "./sidebar-layout";
 
 const AUTHOR_TG = "https://t.me/sys_admin_expert";
 const REPO_URL = "https://github.com/LeoAlecksey/opsdeck";
@@ -205,6 +206,8 @@ export function mountSettings(root: HTMLElement) {
       </fieldset>
       <fieldset><legend>Внешний вид</legend>
         <label>Тема интерфейса <select class="app-appearance"><option value="dark">Тёмная</option><option value="light">Светлая</option><option value="system">Как в системе</option></select></label>
+        <label>Боковая панель <select class="sidebar-mode"><option value="compact">Компактная — значки</option><option value="expanded">С подписями</option><option value="auto">Автораскрытие при наведении</option></select></label>
+        <p class="muted hint">Кнопка вверху панели быстро разворачивает и сворачивает её. В узком окне панель становится компактной автоматически.</p>
         <p class="muted hint">Применяется сразу и сохраняется. Цветовая схема терминала выбирается отдельно.</p>
       </fieldset>
       <form class="settings-main-form">
@@ -362,6 +365,10 @@ export function mountSettings(root: HTMLElement) {
   appearanceSel.value = appearance();
   appearanceSel.onchange = () => setAppearance(appearanceSel.value as Appearance);
   window.addEventListener("appearance-changed", () => { appearanceSel.value = appearance(); });
+  const sidebarSel = root.querySelector<HTMLSelectElement>(".sidebar-mode")!;
+  sidebarSel.value = sidebarMode();
+  sidebarSel.onchange = () => setSidebarMode(sidebarSel.value as SidebarMode);
+  window.addEventListener("sidebar-mode-changed", () => { sidebarSel.value = sidebarMode(); });
   const form = root.querySelector("form")!;
   root.querySelector("[data-profiles]")!.addEventListener("click", () => openProfilesDialog());
   const langSel = root.querySelector<HTMLSelectElement>(".lang-sel")!;

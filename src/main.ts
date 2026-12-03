@@ -27,6 +27,7 @@ import { popoutView, winLabel } from "./modules/winid";
 import { watchJs } from "./modules/jswatch";
 import { bootInfo, DEFAULT_ID, markWindow, mountProfileBadge, openProfilesDialog } from "./modules/profiles";
 import { matchShortcut, SHORTCUTS } from "./modules/keybindings";
+import { sidebarMode, setSidebarMode } from "./modules/sidebar-layout";
 
 // стояла ли сама страница во время зависания окна (строка рядом с «UI FREEZE» в журнале)
 watchJs((m) => logUi("warn", m));
@@ -200,18 +201,35 @@ sidebarTop.className = "sidebar-top";
 sidebarScroll.className = "sidebar-scroll";
 sidebarBottom.className = "sidebar-bottom";
 sidebar.append(sidebarTop, sidebarScroll, sidebarBottom);
+const sidebarToggle = document.createElement("button");
+sidebarToggle.type = "button";
+sidebarToggle.className = "sidebar-toggle";
+sidebarToggle.innerHTML = `<span class="sidebar-toggle-icon" aria-hidden="true">☰</span><span class="sidebar-label">Развернуть панель</span>`;
+function updateSidebarToggle() {
+  const expanded = sidebarMode() === "expanded";
+  sidebarToggle.title = expanded ? "Свернуть панель" : "Развернуть панель";
+  sidebarToggle.setAttribute("aria-label", sidebarToggle.title);
+  sidebarToggle.setAttribute("aria-expanded", String(expanded));
+  sidebarToggle.querySelector(".sidebar-label")!.textContent = sidebarToggle.title;
+}
+sidebarToggle.onclick = () => setSidebarMode(sidebarMode() === "expanded" ? "compact" : "expanded");
+window.addEventListener("sidebar-mode-changed", updateSidebarToggle);
+updateSidebarToggle();
+sidebarTop.appendChild(sidebarToggle);
 for (const v of views) {
   const btn = document.createElement("button");
   btn.dataset.view = v.id;
   btn.title = v.title;
-  btn.innerHTML = v.svg;
+  btn.innerHTML = `${v.svg}<span class="sidebar-label">${esc(v.title)}</span>`;
+  btn.setAttribute("aria-label", v.title);
   btn.onclick = () => show(v.id);
   btn.hidden = !isOn(v.id);
   if (v.bottom) {
     const mods = document.createElement("button");
     mods.className = "bottom modules-btn";
     mods.title = "Модули";
-    mods.innerHTML = icon("grid", 20);
+    mods.innerHTML = `${icon("grid", 20)}<span class="sidebar-label">Модули</span>`;
+    mods.setAttribute("aria-label", "Модули");
     mods.onclick = (e) => { e.stopPropagation(); toggleModulesMenu(mods); };
     sidebarBottom.appendChild(mods);
     btn.classList.add("bottom");

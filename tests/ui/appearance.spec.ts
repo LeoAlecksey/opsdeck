@@ -49,3 +49,28 @@ test("modules and sidebar scroll on short screens", async ({ app, page }) => {
   await page.locator("#sidebar .modules-btn").click();
   expect(await page.locator(".modules-pop").evaluate(el => el.scrollHeight > el.clientHeight && getComputedStyle(el).overflowY === "auto")).toBe(true);
 });
+test("sidebar modes keep labels, controls and preference across window sizes", async ({ app, page }) => {
+  await app.view("settings");
+  const sidebar = page.locator("#sidebar");
+  const width = () => sidebar.evaluate(el => Math.round(el.getBoundingClientRect().width));
+  await page.locator(".sidebar-mode").selectOption("expanded");
+  await expect.poll(width).toBe(200);
+  await expect(page.locator('#sidebar [data-view="terminal"] .sidebar-label')).toBeVisible();
+  await page.setViewportSize({ width: 700, height: 400 });
+  await expect.poll(width).toBe(60);
+  await expect(page.locator("#sidebar .modules-btn")).toBeInViewport();
+  await expect(page.locator('#sidebar [data-view="settings"]')).toBeInViewport();
+  await page.setViewportSize({ width: 1000, height: 900 });
+  await expect.poll(width).toBe(200);
+  await page.locator(".sidebar-mode").selectOption("auto");
+  await page.locator(".settings-heading").click();
+  await expect.poll(width).toBe(60);
+  await page.locator("#sidebar .sidebar-toggle").hover();
+  await expect.poll(width).toBe(200);
+  await page.locator(".settings-heading").hover();
+  await expect.poll(width).toBe(60);
+  await page.reload();
+  await expect(page.locator("html")).toHaveAttribute("data-sidebar-mode", "auto");
+  await app.view("settings");
+  await expect(page.locator(".sidebar-mode")).toHaveValue("auto");
+});
