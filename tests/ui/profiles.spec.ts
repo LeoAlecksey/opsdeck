@@ -23,7 +23,7 @@ test.describe("несколько окружений", () => {
 
   test("метка окружения на окне и открытие другого", async ({ app, page }) => {
     const badge = page.locator("#sidebar .profile-badge");
-    await expect(badge).toHaveText("СТ");
+    await expect(badge.locator(".profile-initials")).toHaveText("СТ");
     await expect(page.locator("body")).toHaveClass(/has-profile/);
 
     await badge.click();
