@@ -27,6 +27,7 @@ import { popoutView, winLabel } from "./modules/winid";
 import { watchJs } from "./modules/jswatch";
 import { bootInfo, DEFAULT_ID, markWindow, mountProfileBadge, openProfilesDialog } from "./modules/profiles";
 import { matchShortcut, SHORTCUTS } from "./modules/keybindings";
+import { sidebarMode, setSidebarMode } from "./modules/sidebar-layout";
 
 // стояла ли сама страница во время зависания окна (строка рядом с «UI FREEZE» в журнале)
 watchJs((m) => logUi("warn", m));
@@ -200,18 +201,37 @@ sidebarTop.className = "sidebar-top";
 sidebarScroll.className = "sidebar-scroll";
 sidebarBottom.className = "sidebar-bottom";
 sidebar.append(sidebarTop, sidebarScroll, sidebarBottom);
+const sidebarToggle = document.createElement("button");
+sidebarToggle.type = "button";
+sidebarToggle.className = "sidebar-toggle";
+sidebarToggle.innerHTML = `<span class="sidebar-toggle-icon" aria-hidden="true">☰</span><span class="sidebar-label">Развернуть панель</span>`;
+function updateSidebarToggle() {
+  const expanded = sidebarMode() === "expanded";
+  const label = expanded ? "Свернуть панель" : "Развернуть панель";
+  sidebarToggle.dataset.sidebarTitle = label;
+  sidebarToggle.setAttribute("aria-label", label);
+  sidebarToggle.setAttribute("aria-expanded", String(expanded));
+  sidebarToggle.querySelector(".sidebar-label")!.textContent = label;
+  syncSidebarTooltips();
+}
+sidebarToggle.onclick = () => setSidebarMode(sidebarMode() === "expanded" ? "compact" : "expanded");
+window.addEventListener("sidebar-mode-changed", updateSidebarToggle);
+updateSidebarToggle();
+sidebarTop.appendChild(sidebarToggle);
 for (const v of views) {
   const btn = document.createElement("button");
   btn.dataset.view = v.id;
   btn.title = v.title;
-  btn.innerHTML = v.svg;
+  btn.innerHTML = `${v.svg}<span class="sidebar-label">${esc(v.title)}</span>`;
+  btn.setAttribute("aria-label", v.title);
   btn.onclick = () => show(v.id);
   btn.hidden = !isOn(v.id);
   if (v.bottom) {
     const mods = document.createElement("button");
     mods.className = "bottom modules-btn";
     mods.title = "Модули";
-    mods.innerHTML = icon("grid", 20);
+    mods.innerHTML = `${icon("grid", 20)}<span class="sidebar-label">Модули</span>`;
+    mods.setAttribute("aria-label", "Модули");
     mods.onclick = (e) => { e.stopPropagation(); toggleModulesMenu(mods); };
     sidebarBottom.appendChild(mods);
     btn.classList.add("bottom");
@@ -221,6 +241,23 @@ for (const v of views) {
 }
 // метка окружения над разделами (когда окружений несколько)
 if (!POP) mountProfileBadge(sidebarTop);
+
+// Native tooltips are useful for icon-only navigation, but cover the labels once expanded.
+function syncSidebarTooltips() {
+  const expanded = window.innerWidth >= 760 && (sidebarMode() === "expanded"
+    || (sidebarMode() === "auto" && (sidebar.matches(":hover") || sidebar.matches(":focus-within"))));
+  sidebar.querySelectorAll<HTMLButtonElement>("button").forEach((button) => {
+    if (button.dataset.sidebarTitle === undefined) button.dataset.sidebarTitle = button.title;
+    button.title = expanded ? "" : button.dataset.sidebarTitle;
+  });
+}
+sidebar.addEventListener("pointerenter", syncSidebarTooltips);
+sidebar.addEventListener("pointerleave", syncSidebarTooltips);
+sidebar.addEventListener("focusin", syncSidebarTooltips);
+sidebar.addEventListener("focusout", () => setTimeout(syncSidebarTooltips, 0));
+window.addEventListener("resize", syncSidebarTooltips);
+window.addEventListener("sidebar-mode-changed", syncSidebarTooltips);
+syncSidebarTooltips();
 
 // правый клик по иконке модуля: вынести его в отдельное окно
 let closeViewMenu: (() => void) | null = null;

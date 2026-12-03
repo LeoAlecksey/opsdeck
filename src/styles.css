@@ -1521,6 +1521,40 @@ body.picking #app { align-items: center; justify-content: center; overflow: auto
 .sidebar-top, .sidebar-bottom { flex: none; display: flex; flex-direction: column; gap: 4px; }
 .sidebar-scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; scrollbar-width: thin; display: flex; flex-direction: column; gap: 4px; }
 #sidebar button { flex-shrink: 0; }
+.sidebar-scroll { scrollbar-color: var(--border-hover) transparent; padding-right: 7px; margin-right: -7px; }
+#sidebar { width: 60px; padding-inline: 8px; transition: width .18s ease; }
+#sidebar button { width: 42px; height: 42px; gap: 12px; }
+#sidebar button svg, #sidebar .profile-initials { flex: none; }
+#sidebar .sidebar-label { display: none; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; font-size: 12.5px; font-weight: 500; }
+#sidebar .sidebar-toggle { color: var(--muted); border-bottom: 1px solid var(--border); border-radius: 0; margin-bottom: 4px; }
+.sidebar-toggle-icon { font-size: 16px; line-height: 1; flex: none; }
+@media (min-width: 760px) {
+  :root[data-sidebar-mode="expanded"] #sidebar,
+  :root[data-sidebar-mode="auto"] #sidebar:hover,
+  :root[data-sidebar-mode="auto"] #sidebar:focus-within { width: 200px; }
+  :root[data-sidebar-mode="expanded"] #sidebar button,
+  :root[data-sidebar-mode="auto"] #sidebar:hover button,
+  :root[data-sidebar-mode="auto"] #sidebar:focus-within button { width: 182px; display: grid; grid-template-columns: 22px minmax(0, 1fr); align-content: center; justify-content: stretch; column-gap: 12px; padding-inline: 11px; }
+  :root[data-sidebar-mode="expanded"] #sidebar button svg,
+  :root[data-sidebar-mode="auto"] #sidebar:hover button svg,
+  :root[data-sidebar-mode="auto"] #sidebar:focus-within button svg { margin: 0; justify-self: center; }
+  :root[data-sidebar-mode="expanded"] #sidebar .sidebar-toggle-icon,
+  :root[data-sidebar-mode="auto"] #sidebar:hover .sidebar-toggle-icon,
+  :root[data-sidebar-mode="auto"] #sidebar:focus-within .sidebar-toggle-icon,
+  :root[data-sidebar-mode="expanded"] #sidebar .profile-initials,
+  :root[data-sidebar-mode="auto"] #sidebar:hover .profile-initials,
+  :root[data-sidebar-mode="auto"] #sidebar:focus-within .profile-initials { width: 22px; text-align: center; }
+  :root[data-sidebar-mode="expanded"] #sidebar .sidebar-label,
+  :root[data-sidebar-mode="auto"] #sidebar:hover .sidebar-label,
+  :root[data-sidebar-mode="auto"] #sidebar:focus-within .sidebar-label { display: block; }
+  :root[data-sidebar-mode="expanded"] #sidebar button.has-badge::after,
+  :root[data-sidebar-mode="auto"] #sidebar:hover button.has-badge::after,
+  :root[data-sidebar-mode="auto"] #sidebar:focus-within button.has-badge::after { top: 12px; right: 8px; }
+  :root[data-sidebar-mode="expanded"] #sidebar button.has-badge .sidebar-label,
+  :root[data-sidebar-mode="auto"] #sidebar:hover button.has-badge .sidebar-label,
+  :root[data-sidebar-mode="auto"] #sidebar:focus-within button.has-badge .sidebar-label { padding-right: 22px; }
+}
+@media (prefers-reduced-motion: reduce) { #sidebar { transition: none; } }
 .modules-pop { max-height: calc(100dvh - 24px); overflow-y: auto; overscroll-behavior: contain; }
 
 /* Settings: navigation and a single form, preserving native form ownership. */
