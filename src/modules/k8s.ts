@@ -368,6 +368,8 @@ export function mountK8s(root: HTMLElement) {
         <input class="nfilter" placeholder="метки ноды: pool=workers" spellcheck="false" title="Фильтр по меткам ноды для Pods и Nodes" hidden />
         <span class="spacer"></span>
         <span class="count muted"></span>
+        <button class="ghost prev-rows" hidden>←</button>
+        <button class="ghost next-rows" hidden>→</button>
         <label class="muted auto" title="Живое обновление (watch): изменения в кластере появляются сразу"><input type="checkbox" class="auto-cb" checked /> live</label>
         <button class="ghost" data-act="create-yaml" title="Создать ресурсы из YAML в этом кластере">+ YAML</button>
         <button class="icon" data-act="refresh" title="Обновить">${icon("refresh", 16)}</button>
@@ -455,6 +457,12 @@ export function mountK8s(root: HTMLElement) {
     tbody.closest(".table-wrap")?.classList.toggle("stale", on);
   }
   const drawer = $(".drawer"), drawerBody = $(".drawer-body"), countEl = $(".count"), autoCb = $<HTMLInputElement>(".auto-cb");
+  const prevRows = $<HTMLButtonElement>(".prev-rows"), nextRows = $<HTMLButtonElement>(".next-rows");
+  const PAGE_SIZE = 200;
+  let rowOffset = 0;
+  const resetRowLimit = () => { rowOffset = 0; };
+  prevRows.onclick = () => { rowOffset = Math.max(0, rowOffset - PAGE_SIZE); render(); };
+  nextRows.onclick = () => { rowOffset += PAGE_SIZE; render(); };
 
   let contexts: CtxInfo[] = [];
   let ctx: CtxInfo | null = null;
@@ -466,7 +474,7 @@ export function mountK8s(root: HTMLElement) {
   let items: Obj[] = [];
   let nodeLabels = new Map<string, Record<string, string>>();
   async function loadNodeLabels(seq: number) {
-    if (kind.id !== "pods" || !ctx) return;
+    if (kind.id !== "pods" || !ctx || !nfilterIn.value.trim()) return;
     try {
       const nodes = await invoke<Obj[]>("k8s_list", { ctx: ref(), kind: "nodes", namespace: null });
       if (seq !== loadSeq || kind.id !== "pods") return;
@@ -627,6 +635,9 @@ export function mountK8s(root: HTMLElement) {
   }
 
   async function selectContext(c: CtxInfo) {
+    resetRowLimit();
+    stopWatch();
+    const seq = ++loadSeq;
     ctx = c;
     store.set("ctx", `${c.file}|${c.context}`);
     ctxList.querySelectorAll<HTMLElement>(".ctx-item").forEach((b) => b.classList.toggle("active", b.dataset.key === ctxKey(c)));
@@ -637,27 +648,31 @@ export function mountK8s(root: HTMLElement) {
     items = [];
     root.classList.add("loading");
     render();
-    await Promise.all([loadNamespaces(), loadCrds()]);
+    const crds = loadCrds(c);
+    await loadNamespaces(c);
+    if (kind.crd) await crds;
+    if (seq !== loadSeq || !ctx || ctxKey(ctx) !== ctxKey(c)) return;
     usage.clear();
     startWatch();
     loadMetrics();
   }
 
-  async function loadNamespaces() {
-    const saved = store.get(`ns:${ctx!.file}|${ctx!.context}`);
+  async function loadNamespaces(c: CtxInfo) {
+    const saved = store.get(`ns:${c.file}|${c.context}`);
     let names: string[] = [];
     try {
-      names = (await invoke<Obj[]>("k8s_list", { ctx: ref(), kind: "namespaces", namespace: null })).map((n) => n.metadata.name).sort();
+      names = (await invoke<Obj[]>("k8s_list", { ctx: { file: c.file, context: c.context }, kind: "namespaces", namespace: null })).map((n) => n.metadata.name).sort();
     } catch {
       // no RBAC for listing namespaces: offer the context default and manual entry
-      names = [ctx!.namespace];
+      names = [c.namespace];
     }
+    if (!ctx || ctxKey(ctx) !== ctxKey(c)) return;
     nsSel.innerHTML = "";
     nsSel.add(new Option("Все namespaces", ""));
     for (const n of names) nsSel.add(new Option(n, n));
     if (saved && !names.includes(saved) && saved !== "") nsSel.add(new Option(saved, saved));
     nsSel.add(new Option("Другой…", "__other"));
-    nsSel.value = saved ?? (names.length > 1 ? "" : ctx!.namespace);
+    nsSel.value = saved ?? (names.length > 1 ? "" : c.namespace);
     loadNsTabs();
     pinNs(nsSel.value);
   }
@@ -689,6 +704,7 @@ export function mountK8s(root: HTMLElement) {
   }
 
   function applyNs() {
+    resetRowLimit();
     store.set(`ns:${ctx!.file}|${ctx!.context}`, nsSel.value);
     pinNs(nsSel.value);
     drawNsTabs();
@@ -723,8 +739,9 @@ export function mountK8s(root: HTMLElement) {
 
   // ----- kinds -----
 
-  async function loadCrds() {
-    const list = await invoke<CrdInfo[]>("k8s_crds", { ctx: ref() }).catch(() => [] as CrdInfo[]);
+  async function loadCrds(c: CtxInfo) {
+    const list = await invoke<CrdInfo[]>("k8s_crds", { ctx: { file: c.file, context: c.context } }).catch(() => [] as CrdInfo[]);
+    if (!ctx || ctxKey(ctx) !== ctxKey(c)) return;
     // Argo Applications already have a hand-made table
     crdKinds = list.filter((c) => !(c.group === "argoproj.io" && c.kind === "Application")).map(crdKind);
     const saved = store.get("kind");
@@ -735,6 +752,7 @@ export function mountK8s(root: HTMLElement) {
   }
 
   function selectKind(k: KindDef) {
+    resetRowLimit();
     kind = k;
     store.set("kind", k.id);
     sortCol = 0; sortDir = 1;
@@ -1088,6 +1106,7 @@ export function mountK8s(root: HTMLElement) {
     if (items.length === 0 && root.classList.contains("loading")) {
       tbody.innerHTML = skeletonRows(cols);
       countEl.textContent = "";
+      prevRows.hidden = nextRows.hidden = true;
       openPending();
       syncDetails();
       return;
@@ -1117,29 +1136,33 @@ export function mountK8s(root: HTMLElement) {
       .filter((o) => !nodeSel.length || kind.id !== "pods" && kind.id !== "nodes"
         || kind.id === "nodes" && matches(nodeSel, o.metadata?.labels)
         || kind.id === "pods" && !!nodeLabels.get(o.spec?.nodeName) && matches(nodeSel, nodeLabels.get(o.spec.nodeName)))
-      .map((o) => ({ o, cells: cols.map((c) => String(c.v(o))) }))
-      .filter((r) => !q || r.cells.join(" ").toLowerCase().includes(q));
+      .filter((o) => !q || cols.some((c) => String(c.v(o)).toLowerCase().includes(q)));
     const sc = cols[sortCol];
     const sv = (o: Obj) => (sc.sort ?? sc.v)(o);
     rows.sort((a, b) => {
-      const x = sv(a.o), y = sv(b.o);
+      const x = sv(a), y = sv(b);
       return (typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y), undefined, { numeric: true })) * sortDir;
     });
-    tbody.innerHTML = rows.map(({ o, cells }) => {
+    if (rowOffset >= rows.length) rowOffset = Math.max(0, Math.ceil(rows.length / PAGE_SIZE) - 1) * PAGE_SIZE;
+    const visibleRows = rows.slice(rowOffset, rowOffset + PAGE_SIZE).map((o) => ({ o, cells: cols.map((c) => String(c.v(o))) }));
+    tbody.innerHTML = visibleRows.map(({ o, cells }) => {
       const k = keyOf(o);
       const tick = pickable ? `<td class="pick"><input type="checkbox" class="pick-one" ${picked.has(k) ? "checked" : ""} /></td>` : "";
       return `<tr data-key="${esc(k)}" class="${k === selected ? "sel" : ""} ${picked.has(k) ? "picked" : ""}">${tick}${
         cells.map((v, i) => `<td class="${cols[i].cls?.(o) ?? ""}">${cols[i].html ? cols[i].html!(o) : esc(v)}</td>`).join("")}${pickable ? `<td class="row-acts">${rowActs(o)}</td>` : ""}</tr>`;
     }).join("");
     // ticks only apply to what is on screen: a filtered-out row keeps its tick but is not shown
-    const shownKeys = new Set(rows.map((r) => keyOf(r.o)));
     if (cursor) tbody.querySelector(`tr[data-key="${CSS.escape(cursor)}"]`)?.classList.add("cur");
     const all = tbody.closest("table")!.querySelector<HTMLInputElement>(".pick-all");
-    if (all) all.checked = rows.length > 0 && rows.every((r) => picked.has(keyOf(r.o)));
-    for (const k of [...picked]) if (!items.some((o) => keyOf(o) === k)) picked.delete(k);
-    void shownKeys;
+    if (all) all.checked = visibleRows.length > 0 && visibleRows.every((r) => picked.has(keyOf(r.o)));
+    if (picked.size) {
+      const existing = new Set(items.map(keyOf));
+      for (const k of picked) if (!existing.has(k)) picked.delete(k);
+    }
     syncPickBar();
-    countEl.textContent = ctx ? `${rows.length}${rows.length !== items.length ? ` из ${items.length}` : ""}` : "";
+    countEl.textContent = ctx ? `${rows.length > PAGE_SIZE ? `${rowOffset + 1}–${rowOffset + visibleRows.length} из ` : ""}${rows.length}${rows.length !== items.length ? ` (всего ${items.length})` : ""}` : "";
+    prevRows.hidden = rowOffset === 0;
+    nextRows.hidden = rowOffset + PAGE_SIZE >= rows.length;
     openPending();
     syncDetails();
   }
@@ -1211,6 +1234,7 @@ export function mountK8s(root: HTMLElement) {
     const i = Number(th.dataset.i);
     sortDir = i === sortCol ? -sortDir : (columns()[i]?.first === "desc" ? -1 : 1);
     sortCol = i;
+    resetRowLimit();
     render();
   };
   tbody.onclick = (e) => {
@@ -1313,9 +1337,9 @@ export function mountK8s(root: HTMLElement) {
     }
   });
 
-  filterIn.oninput = render;
-  lfilterIn.oninput = render;
-  nfilterIn.oninput = render;
+  filterIn.oninput = () => { resetRowLimit(); render(); };
+  lfilterIn.oninput = () => { resetRowLimit(); render(); };
+  nfilterIn.oninput = () => { resetRowLimit(); if (kind.id === "pods" && nfilterIn.value.trim() && !nodeLabels.size) void loadNodeLabels(loadSeq); render(); };
   lfilterIn.onblur = () => { if (lfilterIn.classList.contains("bad")) toast(t(lfilterIn.dataset.err ?? ""), "err"); };
   nfilterIn.onblur = () => { if (nfilterIn.classList.contains("bad")) toast(t(nfilterIn.dataset.err ?? ""), "err"); };
 
