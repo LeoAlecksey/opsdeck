@@ -365,6 +365,7 @@ export function mountK8s(root: HTMLElement) {
         <select class="ns-select" title="Namespace"></select>
         <input class="filter" placeholder="фильтр…" spellcheck="false" />
         <input class="lfilter" placeholder="метки: app=api, env in (prod)" spellcheck="false" title="Фильтр по меткам, как kubectl -l: app=api · tier!=db · env in (prod,stage) · env notin (dev) · canary (есть ключ) · !canary (нет ключа); условия через запятую" />
+        <input class="nfilter" placeholder="метки ноды: pool=workers" spellcheck="false" title="Фильтр по меткам ноды для Pods и Nodes" hidden />
         <span class="spacer"></span>
         <span class="count muted"></span>
         <label class="muted auto" title="Живое обновление (watch): изменения в кластере появляются сразу"><input type="checkbox" class="auto-cb" checked /> live</label>
@@ -439,6 +440,7 @@ export function mountK8s(root: HTMLElement) {
   const $ = <T extends HTMLElement = HTMLElement>(s: string) => root.querySelector<T>(s)!;
   const ctxList = $(".ctx-list"), kindList = $(".kind-list"), nsSel = $<HTMLSelectElement>(".ns-select"), nsTabsEl = $(".ns-tabs");
   const lfilterIn = $<HTMLInputElement>(".lfilter");
+  const nfilterIn = $<HTMLInputElement>(".nfilter");
   const histBar = $(".hist-bar");
   const diagBar = $(".diag-bar"), diagSys = $<HTMLInputElement>(".diag-sys");
   const pickBar = $(".pick-bar");
@@ -462,6 +464,18 @@ export function mountK8s(root: HTMLElement) {
   const PODS = KINDS.find((k) => k.id === "pods")!;
   let kind = KINDS.find((k) => k.id === store.get("kind")) ?? PODS;
   let items: Obj[] = [];
+  let nodeLabels = new Map<string, Record<string, string>>();
+  async function loadNodeLabels(seq: number) {
+    if (kind.id !== "pods" || !ctx) return;
+    try {
+      const nodes = await invoke<Obj[]>("k8s_list", { ctx: ref(), kind: "nodes", namespace: null });
+      if (seq !== loadSeq || kind.id !== "pods") return;
+      nodeLabels = new Map(nodes.map((n) => [n.metadata.name, n.metadata.labels ?? {}]));
+      render();
+    } catch {
+      // Listing pods may be allowed even when listing nodes is forbidden.
+    }
+  }
   let sortCol = 0, sortDir = 1;
   let selected: string | null = null; // "ns/name"
   let loadSeq = 0;
@@ -815,6 +829,8 @@ export function mountK8s(root: HTMLElement) {
     if (!ctx) return;
     if (kind.source || !autoCb.checked) return refresh();
     const id = `w${++loadSeq}`;
+    nodeLabels = new Map();
+    void loadNodeLabels(loadSeq);
     watchId = id;
     root.classList.add("loading");
     const un = await listen<WatchMsg>(`k8s-watch-${id}`, (e) => {
@@ -865,6 +881,8 @@ export function mountK8s(root: HTMLElement) {
     if (!ctx || loading) return;
     loading = true;
     const seq = ++loadSeq;
+    nodeLabels = new Map();
+    void loadNodeLabels(seq);
     root.classList.add("loading");
     try {
       const list = kind.source === "helm"
@@ -1058,6 +1076,7 @@ export function mountK8s(root: HTMLElement) {
   }
 
   function render() {
+    nfilterIn.hidden = kind.id !== "pods" && kind.id !== "nodes";
     histBar.hidden = kind.source !== "history";
     diagBar.hidden = kind.source !== "issues" && kind.source !== "checks";
     const cols = columns();
@@ -1075,6 +1094,7 @@ export function mountK8s(root: HTMLElement) {
     }
     const q = filterIn.value.trim().toLowerCase();
     let sel: Term[] = [];
+    let nodeSel: Term[] = [];
     try {
       sel = parseSelector(lfilterIn.value);
       lfilterIn.classList.remove("bad");
@@ -1084,7 +1104,19 @@ export function mountK8s(root: HTMLElement) {
       lfilterIn.setAttribute("aria-invalid", "true");
       lfilterIn.dataset.err = (e as Error).message;
     }
+    try {
+      nodeSel = parseSelector(nfilterIn.value);
+      nfilterIn.classList.remove("bad");
+      nfilterIn.removeAttribute("aria-invalid");
+    } catch (e) {
+      nfilterIn.classList.add("bad");
+      nfilterIn.setAttribute("aria-invalid", "true");
+      nfilterIn.dataset.err = (e as Error).message;
+    }
     const rows = items.filter((o) => !sel.length || matches(sel, o.metadata?.labels))
+      .filter((o) => !nodeSel.length || kind.id !== "pods" && kind.id !== "nodes"
+        || kind.id === "nodes" && matches(nodeSel, o.metadata?.labels)
+        || kind.id === "pods" && !!nodeLabels.get(o.spec?.nodeName) && matches(nodeSel, nodeLabels.get(o.spec.nodeName)))
       .map((o) => ({ o, cells: cols.map((c) => String(c.v(o))) }))
       .filter((r) => !q || r.cells.join(" ").toLowerCase().includes(q));
     const sc = cols[sortCol];
@@ -1283,7 +1315,9 @@ export function mountK8s(root: HTMLElement) {
 
   filterIn.oninput = render;
   lfilterIn.oninput = render;
+  nfilterIn.oninput = render;
   lfilterIn.onblur = () => { if (lfilterIn.classList.contains("bad")) toast(t(lfilterIn.dataset.err ?? ""), "err"); };
+  nfilterIn.onblur = () => { if (nfilterIn.classList.contains("bad")) toast(t(nfilterIn.dataset.err ?? ""), "err"); };
 
   // ----- drawer -----
 

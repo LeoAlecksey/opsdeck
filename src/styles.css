@@ -241,8 +241,8 @@ textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 1
 .ctx-title { font-weight: 600; flex: 0 1 auto; min-width: 72px; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ns-select { max-width: 220px; }
 .filter { width: 220px; }
-.lfilter { width: 240px; font-family: var(--mono, monospace); font-size: 12px; }
-.lfilter.bad { border-color: var(--danger); }
+.lfilter, .nfilter { width: 240px; font-family: var(--mono, monospace); font-size: 12px; }
+.lfilter.bad, .nfilter.bad { border-color: var(--danger); }
 .auto { display: flex; align-items: center; gap: 4px; }
 .k8s.loading [data-act=refresh] svg { animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
@@ -1667,7 +1667,8 @@ textarea:focus-visible, input[type=checkbox]:focus-visible, input[type=radio]:fo
 .ssh-group > summary:focus-within .ssh-group-ren { opacity: 1; }
 /* Resource views retain their context and read-only labels when tools wrap. */
 .k8s-bar, .db-bar, .db-res-tools, .drawer-head, .logs-bar { flex-wrap: wrap; gap: var(--space-2); }
-.k8s-bar .filter, .k8s-bar .lfilter { flex: 1 1 160px; min-width: 120px; max-width: 280px; }
+.k8s-bar .filter, .k8s-bar .lfilter, .k8s-bar .nfilter { flex: 1 1 160px; min-width: 120px; max-width: 280px; }
+.k8s-bar .nfilter[hidden] { display: none; }
 .k8s-bar .ns-select { min-width: 100px; }
 .db-bar .db-title { flex-basis: 100%; max-width: none; }
 .db-bar .db-hist { min-width: 100px; max-width: 200px; }
