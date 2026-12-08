@@ -2389,5 +2389,7 @@
  "Применить к кластеру": "Apply to cluster",
  "Создать ресурсы из YAML в этом кластере": "Create resources from YAML in this cluster",
  "YAML ресурсов": "Resource YAML",
- "Применено ресурсов": "Resources applied"
+ "Применено ресурсов": "Resources applied",
+ "метки ноды: pool=workers": "node labels: pool=workers",
+ "Фильтр по меткам ноды для Pods и Nodes": "Filter Pods and Nodes by node labels"
 }
