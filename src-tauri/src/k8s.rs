@@ -661,6 +661,24 @@ fn clean(mut v: Value) -> Value {
     v
 }
 
+/// A list or watch response: server bookkeeping is dropped, and a Secret keeps only its key names.
+/// Bulk payloads must not hand cluster secrets to the webview — values are read one object at a
+/// time, when the user opens it (`k8s_secret_data`).
+fn clean_list(kind: &str, v: Value) -> Value {
+    let mut v = clean(v);
+    if kind == "secrets" {
+        if let Some(obj) = v.as_object_mut() {
+            if let Some(Value::Object(data)) = obj.remove("data") {
+                let mut keys: Vec<String> = data.into_iter().map(|(k, _)| k).collect();
+                keys.sort_unstable();
+                obj.insert("dataKeys".into(), Value::Array(keys.into_iter().map(Value::String).collect()));
+            }
+            obj.remove("stringData");
+        }
+    }
+    v
+}
+
 #[tauri::command]
 pub async fn k8s_list(
     state: State<'_, K8sState>,
@@ -673,7 +691,7 @@ pub async fn k8s_list(
     })
     .await;
     match res {
-        Ok(list) => Ok(list.items.into_iter().filter_map(|o| serde_json::to_value(o).ok()).map(clean).collect()),
+        Ok(list) => Ok(list.items.into_iter().filter_map(|o| serde_json::to_value(o).ok()).map(|v| clean_list(&kind, v)).collect()),
         Err(e) => {
             forget(&state, &ctx).await; // e.g. an expired exec/oidc token
             Err(describe(&e))
@@ -712,6 +730,25 @@ pub async fn k8s_get_yaml(
     .await
     .map_err(|e| describe(&e))?;
     serde_yaml_ng::to_string(&clean(serde_json::to_value(obj).map_err(err)?)).map_err(err)
+}
+
+/// Values of one Secret, read when the user opens it in the details panel. Lists and watches
+/// carry only key names, so cluster secrets do not travel with every bulk response.
+#[tauri::command]
+pub async fn k8s_secret_data(
+    state: State<'_, K8sState>,
+    ctx: Ctx,
+    namespace: String,
+    name: String,
+) -> Result<Value, String> {
+    let obj = with_api(&state, &ctx, &format!("get secret/{name}"), "secrets", Some(&namespace), |a| {
+        let name = name.clone();
+        async move { a.get(&name).await }
+    })
+    .await
+    .map_err(|e| describe(&e))?;
+    let v = serde_json::to_value(obj).map_err(err)?;
+    Ok(v.get("data").cloned().unwrap_or_else(|| json!({})))
 }
 
 /// Replace exactly one Secret key, preserving other keys and rejecting stale edits.
@@ -1154,7 +1191,7 @@ pub async fn k8s_watch_start(
         let mut tick = tokio::time::interval(Duration::from_millis(300));
         let mut errored = false;
         let mut listed = false; // got at least one full list
-        let to_value = |o: DynamicObject| serde_json::to_value(o).ok().map(clean);
+        let to_value = |o: DynamicObject| serde_json::to_value(o).ok().map(|v| clean_list(&kind, v));
         loop {
             tokio::select! {
                 _ = &mut stop => break,
@@ -1649,5 +1686,25 @@ contexts:
         assert_eq!(selector_string(&sel).unwrap(), "app=api,tier in (web,api),!canary");
         assert!(selector_string(&json!({})).is_none());
         assert!(selector_string(&json!({ "matchExpressions": [{ "key": "x", "operator": "Weird" }] })).is_none());
+    }
+
+    #[test]
+    fn bulk_lists_keep_secret_keys_but_not_values() {
+        let v = clean_list("secrets", json!({
+            "metadata": { "name": "tls", "namespace": "shop", "managedFields": [1] },
+            "type": "kubernetes.io/tls",
+            "data": { "tls.key": "c2VjcmV0", "tls.crt": "Y2VydA==" },
+            "stringData": { "password": "plain text" }
+        }));
+        assert!(v.get("data").is_none(), "values must not reach the UI: {v}");
+        assert!(v.get("stringData").is_none());
+        assert_eq!(v["dataKeys"], json!(["tls.crt", "tls.key"]));
+        assert!(v["metadata"].get("managedFields").is_none());
+        // ConfigMap values are not secrets and stay as they are for the details panel
+        let cm = clean_list("configmaps", json!({ "data": { "replicas": "3" } }));
+        assert_eq!(cm["data"]["replicas"], "3");
+        // opening one Secret reads it in full: the YAML path uses clean(), not clean_list()
+        let one = clean(json!({ "data": { "tls.key": "c2VjcmV0" } }));
+        assert_eq!(one["data"]["tls.key"], "c2VjcmV0");
     }
 }

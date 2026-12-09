@@ -32,7 +32,7 @@ const ts = (s?: string) => (s ? Date.parse(s) : 0);
 const name: Col = { h: "Имя", v: (o) => o.metadata.name };
 const ns: Col = { h: "Namespace", v: (o) => o.metadata.namespace ?? "" };
 const ageCol: Col = { h: "Возраст", v: (o) => age(o.metadata.creationTimestamp), sort: (o) => ts(o.metadata.creationTimestamp), first: "desc" };
-const keys = (o: Obj) => Object.keys(o.data ?? {}).length + Object.keys(o.binaryData ?? {}).length;
+const keys = (o: Obj) => (Array.isArray(o.dataKeys) ? o.dataKeys.length : Object.keys(o.data ?? {}).length + Object.keys(o.binaryData ?? {}).length);
 
 function podStatus(p: Obj): string {
   if (p.metadata.deletionTimestamp) return "Terminating";
@@ -1502,12 +1502,37 @@ export function mountK8s(root: HTMLElement) {
   let detailsVersion = "";
   let detailsEvents: Obj[] | null = null;
   let eventsAt = 0;
+  /** In-flight reads of Secret values: the bulk list/watch carries only key names. */
+  const secretLoads = new Map<string, Promise<Record<string, string>>>();
 
-  function showDetails(o: Obj) {
+  function secretData(o: Obj): Promise<Record<string, string>> {
+    const key = keyOf(o);
+    let p = secretLoads.get(key);
+    if (!p) {
+      p = invoke<Record<string, string>>("k8s_secret_data", { ctx: ref(), namespace: o.metadata.namespace, name: o.metadata.name })
+        .finally(() => secretLoads.delete(key));
+      secretLoads.set(key, p);
+    }
+    return p;
+  }
+
+  async function showDetails(o: Obj) {
     detailsKey = keyOf(o);
     detailsVersion = "";
     detailsEvents = null;
     drawerCleanup = () => { detailsKey = null; };
+    // an explicit visit retries values that could not be read earlier
+    delete o.dataError;
+    if (kind.id === "secrets" && o.data === undefined) {
+      const key = detailsKey;
+      drawerBody.innerHTML = `<div class="details"><p class="muted pad">${esc(t("загрузка…"))}</p></div>`;
+      try {
+        o.data = await secretData(o);
+      } catch (e) {
+        o.dataError = String(e);
+      }
+      if (detailsKey !== key) return;
+    }
     renderDetails(o);
     loadEvents(o);
   }
@@ -1668,6 +1693,18 @@ export function mountK8s(root: HTMLElement) {
     if (!detailsKey || drawer.hidden) return;
     const o = items.find((x) => keyOf(x) === detailsKey);
     if (!o) return;
+    if (kind.id === "secrets" && o.data === undefined && o.dataError === undefined) {
+      // a watch update replaced the object; its values are not in the list, read them again
+      const key = detailsKey;
+      void secretData(o).then((data) => {
+        o.data = data;
+        if (detailsKey === key) renderDetails(o);
+      }).catch((e) => {
+        o.dataError = String(e);
+        if (detailsKey === key) renderDetails(o);
+      });
+      return;
+    }
     if (detailsVersion === "pinned" && o.metadata.resourceVersion === drawerBody.dataset.rv) return;
     drawerBody.dataset.rv = o.metadata.resourceVersion;
     renderDetails(o);

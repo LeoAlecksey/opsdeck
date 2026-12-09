@@ -159,6 +159,7 @@ pub fn run() {
             k8s::k8s_list,
             k8s::k8s_names,
             k8s::k8s_get_yaml,
+            k8s::k8s_secret_data,
             k8s::k8s_apply_yaml,
             k8s::k8s_create_yaml,
             k8s::k8s_secret_set,
