@@ -372,7 +372,7 @@ export function mountK8s(root: HTMLElement) {
         <button class="ghost next-rows" hidden>→</button>
         <label class="muted auto" title="Живое обновление (watch): изменения в кластере появляются сразу"><input type="checkbox" class="auto-cb" checked /> live</label>
         <button class="ghost" data-act="create-yaml" title="Создать ресурсы из YAML в этом кластере">+ YAML</button>
-        <button class="ghost" data-act="clean-pods" title="Удалить завершённые (Succeeded/Failed) поды; работающие и зависшие не затрагиваются" hidden>${icon("trash", 14)} Очистить</button>
+        <button class="ghost" data-act="clean-pods" title="Принудительно удалить поды, зависшие в Terminating; завершённые и работающие не затрагиваются" hidden>${icon("trash", 14)} Очистить</button>
         <button class="icon" data-act="refresh" title="Обновить">${icon("refresh", 16)}</button>
         <button data-act="shell" title="Терминал с KUBECONFIG этого контекста (kubectl, helm, k9s)">${icon("k8s", 16)} Терминал</button>
         ${helpBtn("k8s")}
@@ -1203,18 +1203,21 @@ export function mountK8s(root: HTMLElement) {
     return { secs: Math.max(0, Math.round((Date.now() - since) / 1000)), grace: Number.isFinite(grace) && grace >= 0 ? grace : 30 };
   };
 
-  /** Only a finished pod is a cleanup target: live, pending and shutting-down pods are untouched. */
-  const cleanTarget = (o: Obj) => !o.metadata.deletionTimestamp && (o.status?.phase === "Succeeded" || o.status?.phase === "Failed");
+  /** Only a pod stuck in Terminating is a cleanup target: finished, failed, live and normally shutting-down pods are untouched. */
+  const cleanTarget = (o: Obj) => {
+    const term = terminatingFor(o);
+    return !!term && term.secs >= term.grace + STUCK_BUFFER_SECS;
+  };
 
-  /** Removes finished pods; a typed count guards the bulk delete. */
+  /** Force-removes pods stuck in Terminating; a typed count guards the bulk delete. */
   async function cleanupPods() {
     if (!ctx || kind.id !== "pods" || isReadonly()) return;
     const targets = items.filter(cleanTarget);
-    if (!targets.length) return toast(t("Завершённых подов нет"));
+    if (!targets.length) return toast(t("Зависших в Terminating подов нет"));
     const scope = currentNs() ? `${t("в namespace")} ${currentNs()}` : t("во всех namespace");
     const v = await ask(t("Очистка подов"),
-      `${scope} ${t("в контексте")} ${ctx.context}: ${t("завершённых")} ${targets.length}. ` +
-      t("Удалятся только завершённые поды (Succeeded/Failed); работающие, ожидающие и зависшие не затрагиваются.") +
+      `${scope} ${t("в контексте")} ${ctx.context}: ${t("зависших в Terminating")} ${targets.length}. ` +
+      t("Удалятся только зависшие поды — принудительно, как kubectl delete --grace-period=0 --force. Завершённые, работающие и ожидающие не затрагиваются.") +
       ` ${t("Для подтверждения введите количество.")}`,
       { input: "", placeholder: String(targets.length), ok: t("Очистить"), danger: true });
     if (v === null) return;

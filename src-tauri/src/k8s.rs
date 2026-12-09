@@ -868,10 +868,17 @@ pub async fn k8s_delete(
     }
 }
 
-/// A pod the bulk cleanup removes: only one that has already finished. A pod still being deleted,
-/// or one that is running or pending, is left alone — cleanup must never kill live workloads.
-fn cleanup_pod(ending: bool, phase: &str) -> bool {
-    !ending && (phase == "Succeeded" || phase == "Failed")
+/// Buffer on top of a pod's own grace period before it counts as stuck. The kubelet may need a
+/// moment to finish a normal shutdown; force-deleting inside that window cuts it short.
+const STUCK_BUFFER_SECS: i64 = 60;
+
+/// A pod the bulk cleanup removes: only one stuck in Terminating, past its own grace period plus
+/// the buffer. Finished, failed, running and normally shutting-down pods are left alone.
+fn cleanup_pod(deleted_ago: Option<i64>, grace_secs: Option<i64>) -> bool {
+    match deleted_ago {
+        Some(age) => age >= grace_secs.unwrap_or(30).max(0).saturating_add(STUCK_BUFFER_SECS),
+        None => false,
+    }
 }
 
 #[derive(Serialize)]
@@ -880,9 +887,9 @@ pub struct PodsCleanup {
     pub failed: Vec<String>,
 }
 
-/// Remove finished pods (Succeeded/Failed) in one namespace or in all of them. Pods that are still
-/// running, pending or shutting down are not touched: force-deleting a live pod is a separate,
-/// deliberate action on a single pod.
+/// Force-delete pods stuck in Terminating, in one namespace or in all of them. A pod still inside
+/// its grace period may be shutting down normally and is kept; finished and live pods are never
+/// touched.
 #[tauri::command]
 pub async fn k8s_cleanup_pods(
     state: State<'_, K8sState>,
@@ -902,15 +909,17 @@ pub async fn k8s_cleanup_pods(
     let mut out = PodsCleanup { deleted: 0, failed: Vec::new() };
     for pod in list.items {
         let Some(name) = pod.metadata.name.clone().filter(|n| !n.is_empty()) else { continue };
-        let phase = pod.data.pointer("/status/phase").and_then(Value::as_str).unwrap_or_default();
-        if !cleanup_pod(pod.metadata.deletion_timestamp.is_some(), phase) {
+        let deleted_ago = pod.metadata.deletion_timestamp.as_ref()
+            .map(|t| k8s_openapi::jiff::Timestamp::now().duration_since(t.0).as_secs());
+        if !cleanup_pod(deleted_ago, pod.metadata.deletion_grace_period_seconds) {
             continue;
         }
         let full = match pod.metadata.namespace.as_deref() {
             Some(ns) if !ns.is_empty() => format!("{ns}/{name}"),
             _ => name.clone(),
         };
-        match api.delete(&name, &DeleteParams::default()).await {
+        let dp = DeleteParams { grace_period_seconds: Some(0), ..DeleteParams::default() };
+        match api.delete(&name, &dp).await {
             Ok(_) => out.deleted += 1,
             // the pod was already gone: the goal is reached
             Err(kube::Error::Api(s)) if s.code == 404 => out.deleted += 1,
@@ -1761,15 +1770,18 @@ contexts:
     }
 
     #[test]
-    fn cleanup_targets_only_finished_pods() {
-        assert!(cleanup_pod(false, "Succeeded"));
-        assert!(cleanup_pod(false, "Failed"));
-        assert!(!cleanup_pod(false, "Running"));
-        assert!(!cleanup_pod(false, "Pending"));
-        assert!(!cleanup_pod(false, "Unknown"));
-        assert!(!cleanup_pod(false, ""));
-        // already being deleted: leave it alone rather than send a second delete
-        assert!(!cleanup_pod(true, "Succeeded"));
-        assert!(!cleanup_pod(true, "Failed"));
+    fn cleanup_targets_only_stuck_terminating_pods() {
+        // not being deleted at all: never a cleanup target
+        assert!(!cleanup_pod(None, None));
+        assert!(!cleanup_pod(None, Some(30)));
+        // still inside grace + buffer: the pod may be shutting down normally
+        assert!(!cleanup_pod(Some(0), Some(30)));
+        assert!(!cleanup_pod(Some(89), Some(30)));
+        // past grace + buffer: stuck
+        assert!(cleanup_pod(Some(90), Some(30)));
+        assert!(cleanup_pod(Some(60), Some(0)));
+        // a long grace period is respected too
+        assert!(!cleanup_pod(Some(359), Some(300)));
+        assert!(cleanup_pod(Some(360), Some(300)));
     }
 }
