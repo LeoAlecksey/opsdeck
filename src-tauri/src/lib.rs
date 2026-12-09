@@ -120,6 +120,7 @@ pub fn run() {
         .invoke_handler(diag::track(tauri::generate_handler![
             pty::pty_spawn,
             pty::pty_write,
+            pty::pty_ack,
             pty::pty_resize,
             pty::pty_kill,
             pty::pty_adopt,
