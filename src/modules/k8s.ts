@@ -372,6 +372,7 @@ export function mountK8s(root: HTMLElement) {
         <button class="ghost next-rows" hidden>→</button>
         <label class="muted auto" title="Живое обновление (watch): изменения в кластере появляются сразу"><input type="checkbox" class="auto-cb" checked /> live</label>
         <button class="ghost" data-act="create-yaml" title="Создать ресурсы из YAML в этом кластере">+ YAML</button>
+        <button class="ghost" data-act="clean-pods" title="Удалить завершённые (Succeeded/Failed) и зависшие в Terminating поды" hidden>${icon("trash", 14)} Очистить</button>
         <button class="icon" data-act="refresh" title="Обновить">${icon("refresh", 16)}</button>
         <button data-act="shell" title="Терминал с KUBECONFIG этого контекста (kubectl, helm, k9s)">${icon("k8s", 16)} Терминал</button>
         ${helpBtn("k8s")}
@@ -557,6 +558,7 @@ export function mountK8s(root: HTMLElement) {
     root.classList.toggle("readonly", ro);
     $("[data-act=shell]").toggleAttribute("disabled", ro);
     $("[data-act=create-yaml]").toggleAttribute("disabled", ro || !ctx);
+    $("[data-act=clean-pods]").toggleAttribute("disabled", ro);
     $("[data-act=shell]").title = ro ? "В режиме только чтения терминал с kubectl отключён" : "Терминал с KUBECONFIG этого контекста (kubectl, helm, k9s)";
   }
 
@@ -1097,6 +1099,9 @@ export function mountK8s(root: HTMLElement) {
     nfilterIn.hidden = kind.id !== "pods" && kind.id !== "nodes";
     histBar.hidden = kind.source !== "history";
     diagBar.hidden = kind.source !== "issues" && kind.source !== "checks";
+    const cleanPodsBtn = $("[data-act=clean-pods]");
+    cleanPodsBtn.hidden = kind.id !== "pods" || !ctx;
+    cleanPodsBtn.toggleAttribute("disabled", isReadonly());
     const cols = columns();
     if (sortCol >= cols.length) sortCol = 0;
     // deleting, logs and shell make sense for real objects only, not for diagnostics, Helm or recorded events
@@ -1187,6 +1192,35 @@ export function mountK8s(root: HTMLElement) {
   function syncPickBar() {
     pickBar.hidden = picked.size === 0;
     pickBar.querySelector(".pick-n")!.textContent = `${t("Выбрано")}: ${picked.size}`;
+  }
+
+  /** A pod the bulk cleanup removes: finished one, or one stuck in Terminating (force). */
+  const cleanTarget = (o: Obj): "done" | "force" | null =>
+    o.metadata.deletionTimestamp ? "force" : o.status?.phase === "Succeeded" || o.status?.phase === "Failed" ? "done" : null;
+
+  /** Removes finished pods and pods stuck in Terminating; a typed count guards the bulk delete. */
+  async function cleanupPods() {
+    if (!ctx || kind.id !== "pods" || isReadonly()) return;
+    const targets = items.filter((o) => cleanTarget(o));
+    const stuck = targets.filter((o) => cleanTarget(o) === "force").length;
+    const done = targets.length - stuck;
+    if (!targets.length) return toast(t("Завершённых и зависших подов нет"));
+    const scope = currentNs() ? `${t("в namespace")} ${currentNs()}` : t("во всех namespace");
+    const v = await ask(t("Очистка подов"),
+      `${scope} ${t("в контексте")} ${ctx.context}: ${t("завершённых")} ${done}, ${t("зависших в Terminating")} ${stuck}. ` +
+      t("Завершённые удалятся обычным способом, зависшие — принудительно (--grace-period=0 --force): их контейнеры будут остановлены сразу.") +
+      ` ${t("Для подтверждения введите общее количество.")}`,
+      { input: "", placeholder: String(targets.length), ok: t("Очистить"), danger: true });
+    if (v === null) return;
+    if (v.trim() !== String(targets.length)) return toast(t("Число не совпало — ничего не удалено"), "err");
+    try {
+      const r = await invoke<{ deleted: number; forced: number; failed: string[] }>("k8s_cleanup_pods", { ctx: ref(), namespace: currentNs() || null });
+      if (r.failed.length) toast(`${t("Очищено")}: ${r.deleted}, ${t("с ошибкой")}: ${r.failed.length} — ${r.failed[0]}`, "err");
+      else toast(`${t("Очищено")}: ${r.deleted}${r.forced ? `, ${t("принудительно")}: ${r.forced}` : ""}`);
+    } catch (e) {
+      toast(String(e), "err");
+    }
+    refresh();
   }
 
   /** Deletes everything ticked, one by one, and says what did not go through (#71). */
@@ -1456,6 +1490,7 @@ export function mountK8s(root: HTMLElement) {
     if (!ro) {
       if (["deployments", "statefulsets", "replicasets"].includes(kind.id)) act("Scale", () => scale(o));
       if (["deployments", "statefulsets", "daemonsets"].includes(kind.id)) act("Restart", () => restart(o));
+      if (kind.id === "pods") act("Удалить принудительно", () => del(o, true), "ghost danger");
       act("Удалить", () => del(o), "ghost danger");
     }
   }
@@ -2116,17 +2151,19 @@ export function mountK8s(root: HTMLElement) {
       .then(() => { toast("Restart запущен"); refresh(); }, (e) => toast(String(e), "err"));
   }
 
-  async function del(o: Obj) {
+  async function del(o: Obj, force = false) {
     const full = `${o.metadata.namespace ? o.metadata.namespace + "/" : ""}${o.metadata.name}`;
     // already being deleted and stuck (usually its node is offline): plain delete won't help
     const since = o.metadata.deletionTimestamp as string | undefined;
-    if (since && kind.id === "pods") {
-      const mins = Math.round((Date.now() - new Date(since).getTime()) / 60000);
+    if (kind.id === "pods" && (since || force)) {
+      const mins = since ? Math.round((Date.now() - new Date(since).getTime()) / 60000) : 0;
       const node = o.spec?.nodeName ? `узел ${o.spec.nodeName}` : "узел";
-      const v = await ask("Под завис в Terminating",
-        `${full} удаляется уже ${mins < 120 ? `${mins} мин` : `${Math.round(mins / 60)} ч`}: ${node} не подтверждает остановку — обычно он выключен или не на связи. ` +
-        `Можно удалить принудительно (как kubectl delete --grace-period=0 --force): объект исчезнет сразу, но если узел вернётся, контейнер может ещё поработать, пока kubelet его не уберёт. ` +
-        `Для подтверждения введите имя пода.`,
+      const message = since
+        ? `${full} удаляется уже ${mins < 120 ? `${mins} мин` : `${Math.round(mins / 60)} ч`}: ${node} не подтверждает остановку — обычно он выключен или не на связи. ` +
+          `Можно удалить принудительно (как kubectl delete --grace-period=0 --force): объект исчезнет сразу, но если узел вернётся, контейнер может ещё поработать, пока kubelet его не уберёт. ` +
+          `Для подтверждения введите имя пода.`
+        : `Удалить под ${full} в контексте ${ctx!.context} принудительно? Это как kubectl delete --grace-period=0 --force: объект исчезнет из кластера сразу, контейнеры не получат время на плавную остановку. Для подтверждения введите имя пода.`;
+      const v = await ask(since ? "Под завис в Terminating" : "Удалить под принудительно", message,
         { input: "", placeholder: o.metadata.name, ok: "Удалить принудительно", danger: true });
       if (v !== o.metadata.name) { if (v !== null) toast("Имя не совпало — ничего не удалено", "err"); return; }
       invoke("k8s_delete", { ctx: ref(), kind: kind.id, namespace: o.metadata.namespace ?? null, name: o.metadata.name, force: true })
@@ -2247,6 +2284,7 @@ export function mountK8s(root: HTMLElement) {
     }
   });
   $("[data-act=refresh]").onclick = () => { startWatch(); loadMetrics(); };
+  $("[data-act=clean-pods]").onclick = () => cleanupPods();
   $("[data-act=close-drawer]").onclick = closeDrawer;
   $("[data-act=shell]").onclick = () => ctx && kubectlTab(`⎈ ${ctx.context}${nsSel.value ? "/" + nsSel.value : ""}`, [], nsSel.value || undefined);
   autoCb.checked = store.get("auto") !== "0";

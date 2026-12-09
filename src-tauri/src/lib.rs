@@ -164,6 +164,7 @@ pub fn run() {
             k8s::k8s_create_yaml,
             k8s::k8s_secret_set,
             k8s::k8s_delete,
+            k8s::k8s_cleanup_pods,
             k8s::k8s_scale,
             k8s::k8s_restart,
             k8s::k8s_logs_start,

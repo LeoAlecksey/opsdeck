@@ -868,6 +868,68 @@ pub async fn k8s_delete(
     }
 }
 
+/// A pod the bulk cleanup removes: a finished one normally, one already stuck in Terminating
+/// forcibly. `Some(force)` means the pod is a cleanup target.
+fn cleanup_pod(ending: bool, phase: &str) -> Option<bool> {
+    if ending {
+        Some(true)
+    } else if phase == "Succeeded" || phase == "Failed" {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+#[derive(Serialize)]
+pub struct PodsCleanup {
+    pub deleted: usize,
+    pub forced: usize,
+    pub failed: Vec<String>,
+}
+
+/// Remove finished pods and pods stuck in Terminating, in one namespace or in all of them.
+/// Stuck ones go with `--grace-period=0 --force`: their node will never confirm the stop.
+#[tauri::command]
+pub async fn k8s_cleanup_pods(
+    state: State<'_, K8sState>,
+    ctx: Ctx,
+    namespace: Option<String>,
+) -> Result<PodsCleanup, String> {
+    ensure_writable(&ctx)?;
+    let c = client(&state, &ctx).await?;
+    let api = api(c, "pods", namespace.as_deref())?;
+    let list = match api.list(&ListParams::default()).await {
+        Ok(list) => list,
+        Err(e) => {
+            forget(&state, &ctx).await;
+            return Err(describe(&e));
+        }
+    };
+    let mut out = PodsCleanup { deleted: 0, forced: 0, failed: Vec::new() };
+    for pod in list.items {
+        let Some(name) = pod.metadata.name.clone().filter(|n| !n.is_empty()) else { continue };
+        let phase = pod.data.pointer("/status/phase").and_then(Value::as_str).unwrap_or_default();
+        let Some(force) = cleanup_pod(pod.metadata.deletion_timestamp.is_some(), phase) else { continue };
+        let full = match pod.metadata.namespace.as_deref() {
+            Some(ns) if !ns.is_empty() => format!("{ns}/{name}"),
+            _ => name.clone(),
+        };
+        let dp = if force { DeleteParams { grace_period_seconds: Some(0), ..DeleteParams::default() } } else { DeleteParams::default() };
+        match api.delete(&name, &dp).await {
+            Ok(_) => {
+                out.deleted += 1;
+                if force {
+                    out.forced += 1;
+                }
+            }
+            // the pod was already gone: the goal is reached
+            Err(kube::Error::Api(s)) if s.code == 404 => out.deleted += 1,
+            Err(e) => out.failed.push(format!("{full}: {}", describe(&e))),
+        }
+    }
+    Ok(out)
+}
+
 #[tauri::command]
 pub async fn k8s_scale(
     state: State<'_, K8sState>,
@@ -1706,5 +1768,17 @@ contexts:
         // opening one Secret reads it in full: the YAML path uses clean(), not clean_list()
         let one = clean(json!({ "data": { "tls.key": "c2VjcmV0" } }));
         assert_eq!(one["data"]["tls.key"], "c2VjcmV0");
+    }
+
+    #[test]
+    fn cleanup_targets_finished_and_terminating_pods() {
+        assert_eq!(cleanup_pod(false, "Succeeded"), Some(false));
+        assert_eq!(cleanup_pod(false, "Failed"), Some(false));
+        // a pod that is already being deleted is stuck: its node will not confirm the stop
+        assert_eq!(cleanup_pod(true, "Running"), Some(true));
+        assert_eq!(cleanup_pod(true, "Succeeded"), Some(true), "force wins over the phase");
+        assert_eq!(cleanup_pod(false, "Running"), None);
+        assert_eq!(cleanup_pod(false, "Pending"), None);
+        assert_eq!(cleanup_pod(false, ""), None);
     }
 }
