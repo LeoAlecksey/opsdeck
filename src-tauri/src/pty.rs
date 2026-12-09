@@ -6,17 +6,34 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     io::{Read, Write},
-    sync::Mutex,
+    sync::{mpsc, Mutex},
 };
 use tauri::{AppHandle, Emitter, Manager, State};
 
 struct Session {
     master: Box<dyn MasterPty + Send>,
-    writer: Box<dyn Write + Send>,
+    /// Input is queued for a per-session writer thread: writing to a pty may block, and
+    /// the UI thread must not wait for it while holding the sessions lock.
+    input: InputHandle,
     child: Box<dyn Child + Send + Sync>,
     recorder: Recorder,
     /// Метка окна, которое завело сессию: когда окно закрывается, его оболочки надо погасить.
     owner: String,
+}
+
+struct InputHandle {
+    tx: mpsc::Sender<String>,
+}
+
+/// Writes queued input to the pty in order, outside the sessions lock and off the UI thread.
+/// Returns the writer so a test can inspect an in-memory sink; in production the result is dropped.
+fn writer_loop<W: Write>(mut writer: W, rx: mpsc::Receiver<String>) -> W {
+    while let Ok(chunk) = rx.recv() {
+        if writer.write_all(chunk.as_bytes()).is_err() {
+            break;
+        }
+    }
+    writer
 }
 
 /// Session log shared with the reader thread; `None` while not recording.
@@ -166,6 +183,10 @@ pub fn pty_spawn(app: AppHandle, window: tauri::WebviewWindow, state: State<PtyS
 
     let mut reader = pair.master.try_clone_reader().map_err(err)?;
     let writer = pair.master.take_writer().map_err(err)?;
+    let (input_tx, input_rx) = mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        drop(writer_loop(writer, input_rx));
+    });
 
     let id = req.id.clone();
     let recorder: Recorder = Default::default();
@@ -208,7 +229,7 @@ pub fn pty_spawn(app: AppHandle, window: tauri::WebviewWindow, state: State<PtyS
         .sessions
         .lock()
         .unwrap()
-        .insert(req.id, Session { master: pair.master, writer, child, recorder, owner: window.label().to_string() });
+        .insert(req.id, Session { master: pair.master, input: InputHandle { tx: input_tx }, child, recorder, owner: window.label().to_string() });
     Ok(launched)
 }
 
@@ -288,9 +309,11 @@ fn shell_integration(program: &str, cmd: &mut CommandBuilder) -> Result<(), Stri
 
 #[tauri::command]
 pub fn pty_write(state: State<PtyState>, id: String, data: String) -> Result<(), String> {
-    let mut sessions = state.sessions.lock().unwrap();
-    let s = sessions.get_mut(&id).ok_or("no such pty")?;
-    s.writer.write_all(data.as_bytes()).map_err(err)
+    // The mutex covers only the lookup and the hand-off to the session's writer thread;
+    // writing to the pty itself happens there, so a busy shell cannot stall the UI thread.
+    let sessions = state.sessions.lock().unwrap();
+    let s = sessions.get(&id).ok_or("no such pty")?;
+    s.input.tx.send(data).map_err(|_| "no such pty".to_string())
 }
 
 #[tauri::command]
@@ -478,6 +501,103 @@ fn path_commands() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// A writer whose first write blocks until the test opens the gate.
+    struct GateWriter {
+        started: mpsc::Sender<()>,
+        gate: mpsc::Receiver<()>,
+        out: Vec<u8>,
+        blocked: bool,
+    }
+
+    impl Write for GateWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if !self.blocked {
+                self.blocked = true;
+                let _ = self.started.send(());
+                let _ = self.gate.recv();
+            }
+            self.out.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    struct FailingWriter;
+
+    impl Write for FailingWriter {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "gone"))
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn writer_loop_writes_chunks_in_order() {
+        let (tx, rx) = mpsc::channel::<String>();
+        let t = std::thread::spawn(move || writer_loop(Vec::new(), rx));
+        for chunk in ["one", "two", "три"] {
+            tx.send(chunk.to_string()).unwrap();
+        }
+        drop(tx);
+        assert_eq!(String::from_utf8(t.join().unwrap()).unwrap(), "onetwoтри");
+    }
+
+    // The regression: a stalled pty must not stall whoever puts input into the queue.
+    #[test]
+    fn enqueue_does_not_wait_for_a_stalled_writer() {
+        let (tx, rx) = mpsc::channel::<String>();
+        let (started_tx, started_rx) = mpsc::channel::<()>();
+        let (gate_tx, gate_rx) = mpsc::channel::<()>();
+        let writer = GateWriter { started: started_tx, gate: gate_rx, out: Vec::new(), blocked: false };
+        let t = std::thread::spawn(move || writer_loop(writer, rx));
+
+        tx.send("first".into()).unwrap();
+        started_rx.recv_timeout(Duration::from_secs(2)).expect("the writer did not start");
+
+        // The writer is blocked in write_all now. Queueing more input must still return.
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        let tx2 = tx.clone();
+        std::thread::spawn(move || {
+            for _ in 0..10_000 {
+                tx2.send("x".repeat(64)).unwrap();
+            }
+            done_tx.send(()).unwrap();
+        });
+        done_rx.recv_timeout(Duration::from_secs(2)).expect("enqueue blocked on a stalled writer");
+
+        gate_tx.send(()).unwrap();
+        drop(tx);
+        let writer = t.join().unwrap();
+        assert!(writer.out.starts_with(b"first"));
+        assert_eq!(writer.out.len(), 5 + 10_000 * 64);
+    }
+
+    #[test]
+    fn a_failed_write_closes_the_queue() {
+        let (tx, rx) = mpsc::channel::<String>();
+        let t = std::thread::spawn(move || writer_loop(FailingWriter, rx));
+        tx.send("x".into()).unwrap();
+        t.join().unwrap();
+        assert!(tx.send("y".into()).is_err(), "the writer thread must drop its receiver");
+    }
+
+    #[test]
+    fn writer_loop_stops_when_channel_closes() {
+        let (tx, rx) = mpsc::channel::<String>();
+        let t = std::thread::spawn(move || writer_loop(Vec::new(), rx));
+        tx.send("bye".into()).unwrap();
+        drop(tx);
+        assert_eq!(t.join().unwrap(), b"bye");
+    }
 
     #[test]
     fn closing_a_window_takes_only_its_own_shells() {
