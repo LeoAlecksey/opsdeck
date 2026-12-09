@@ -159,55 +159,63 @@ pub async fn db_pick_ca(app: tauri::AppHandle) -> Result<Option<String>, String>
 }
 
 #[tauri::command]
-pub fn db_list() -> Result<Vec<DbProfile>, String> {
-    load()
+pub async fn db_list() -> Result<Vec<DbProfile>, String> {
+    tauri::async_runtime::spawn_blocking(load).await.map_err(err)?
 }
 
 #[tauri::command]
-pub fn db_save(profile: DbProfile, secret: Option<String>) -> Result<(), String> {
-    if !store::valid_id(&profile.id) {
-        return Err("invalid id".into());
-    }
-    if !valid_host(&profile.host) {
-        return Err("некорректный адрес".into());
-    }
-    if !["postgres", "mysql", "clickhouse", "redis", "mongodb"].contains(&profile.engine.as_str()) {
-        return Err("неизвестный тип базы".into());
-    }
-    if !profile.ca_file.is_empty() {
-        if profile.tls != "verify" { return Err("CA можно указать только при проверке TLS".into()); }
-        ca_bytes(&profile)?;
-    }
-    if !profile.jump.is_empty() && !profile.jump.starts_with("id:") && !profile.jump.starts_with("alias:") {
-        return Err("неизвестный jump-хост".into());
-    }
-    if profile.auth == "keepass" && profile.keepass_entry.is_empty() {
-        return Err("выберите запись KeePass".into());
-    }
-    if profile.auth == "passbolt" && profile.passbolt_entry.is_empty() {
-        return Err("выберите запись Passbolt".into());
-    }
-    if profile.auth == "gopass" && profile.gopass_entry.is_empty() {
-        return Err("выберите запись gopass".into());
-    }
-    if let Some(s) = secret.filter(|s| !s.is_empty()) {
-        store::secret_set(&secret_key(&profile.id), &s)?;
-    }
-    let mut list = load()?;
-    match list.iter_mut().find(|d| d.id == profile.id) {
-        Some(d) => *d = profile,
-        None => list.push(profile),
-    }
-    store::save_json(FILE, &list)
+pub async fn db_save(profile: DbProfile, secret: Option<String>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if !store::valid_id(&profile.id) {
+            return Err("invalid id".into());
+        }
+        if !valid_host(&profile.host) {
+            return Err("некорректный адрес".into());
+        }
+        if !["postgres", "mysql", "clickhouse", "redis", "mongodb"].contains(&profile.engine.as_str()) {
+            return Err("неизвестный тип базы".into());
+        }
+        if !profile.ca_file.is_empty() {
+            if profile.tls != "verify" { return Err("CA можно указать только при проверке TLS".into()); }
+            ca_bytes(&profile)?;
+        }
+        if !profile.jump.is_empty() && !profile.jump.starts_with("id:") && !profile.jump.starts_with("alias:") {
+            return Err("неизвестный jump-хост".into());
+        }
+        if profile.auth == "keepass" && profile.keepass_entry.is_empty() {
+            return Err("выберите запись KeePass".into());
+        }
+        if profile.auth == "passbolt" && profile.passbolt_entry.is_empty() {
+            return Err("выберите запись Passbolt".into());
+        }
+        if profile.auth == "gopass" && profile.gopass_entry.is_empty() {
+            return Err("выберите запись gopass".into());
+        }
+        if let Some(s) = secret.filter(|s| !s.is_empty()) {
+            store::secret_set(&secret_key(&profile.id), &s)?;
+        }
+        let mut list = load()?;
+        match list.iter_mut().find(|d| d.id == profile.id) {
+            Some(d) => *d = profile,
+            None => list.push(profile),
+        }
+        store::save_json(FILE, &list)
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
-pub fn db_delete(tunnels: State<TunnelState>, id: String) -> Result<(), String> {
+pub async fn db_delete(tunnels: State<'_, TunnelState>, id: String) -> Result<(), String> {
     dbtunnel::close(&tunnels, &id);
-    let mut list = load()?;
-    list.retain(|d| d.id != id);
-    store::secret_delete(&secret_key(&id));
-    store::save_json(FILE, &list)
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut list = load()?;
+        list.retain(|d| d.id != id);
+        store::secret_delete(&secret_key(&id));
+        store::save_json(FILE, &list)
+    })
+    .await
+    .map_err(err)?
 }
 
 /// Everything a driver needs for one request.

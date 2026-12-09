@@ -203,14 +203,14 @@ pub struct CtxInfo {
 }
 
 #[tauri::command]
-pub fn k8s_contexts() -> Vec<CtxInfo> {
-    contexts_of(sources())
+pub async fn k8s_contexts() -> Vec<CtxInfo> {
+    tauri::async_runtime::spawn_blocking(|| contexts_of(sources())).await.unwrap_or_default()
 }
 
 /// Contexts of the shared kubeconfig, for the import dialog.
 #[tauri::command]
-pub fn k8s_system_contexts() -> Vec<CtxInfo> {
-    contexts_of(system_files())
+pub async fn k8s_system_contexts() -> Vec<CtxInfo> {
+    tauri::async_runtime::spawn_blocking(|| contexts_of(system_files())).await.unwrap_or_default()
 }
 
 fn contexts_of(files: Vec<(PathBuf, &'static str)>) -> Vec<CtxInfo> {
@@ -256,31 +256,35 @@ fn write_private(path: &Path, content: &str) -> Result<(), String> {
 
 /// Import from pasted YAML or from a file path (drag & drop). Returns the number of contexts.
 #[tauri::command]
-pub fn k8s_import(name: Option<String>, yaml: Option<String>, path: Option<String>) -> Result<ImportResult, String> {
-    let (raw, default_name) = match (yaml, path) {
-        (Some(y), _) if !y.trim().is_empty() => (y, "cluster".to_string()),
-        (_, Some(p)) => {
-            let p = PathBuf::from(p);
-            let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-            (fs::read_to_string(&p).map_err(err)?, stem)
+pub async fn k8s_import(name: Option<String>, yaml: Option<String>, path: Option<String>) -> Result<ImportResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (raw, default_name) = match (yaml, path) {
+            (Some(y), _) if !y.trim().is_empty() => (y, "cluster".to_string()),
+            (_, Some(p)) => {
+                let p = PathBuf::from(p);
+                let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                (fs::read_to_string(&p).map_err(err)?, stem)
+            }
+            _ => return Err("нужен YAML или путь к файлу".into()),
+        };
+        let cfg: Value = serde_yaml_ng::from_str(&raw).map_err(|e| format!("это не YAML: {e}"))?;
+        let count = cfg["contexts"].as_array().map_or(0, Vec::len);
+        if count == 0 || cfg["clusters"].as_array().is_none_or(Vec::is_empty) {
+            return Err("в файле нет contexts/clusters — это не kubeconfig".into());
         }
-        _ => return Err("нужен YAML или путь к файлу".into()),
-    };
-    let cfg: Value = serde_yaml_ng::from_str(&raw).map_err(|e| format!("это не YAML: {e}"))?;
-    let count = cfg["contexts"].as_array().map_or(0, Vec::len);
-    if count == 0 || cfg["clusters"].as_array().is_none_or(Vec::is_empty) {
-        return Err("в файле нет contexts/clusters — это не kubeconfig".into());
-    }
-    let name = sanitize(name.as_deref().filter(|n| !n.trim().is_empty()).unwrap_or(&default_name));
-    if name.is_empty() {
-        return Err("пустое имя".into());
-    }
-    let target = imported_dir()?.join(format!("{name}.yaml"));
-    if target.exists() {
-        return Err(format!("«{name}» уже импортирован — выберите другое имя"));
-    }
-    write_private(&target, &raw)?;
-    Ok(ImportResult { count, exec: exec_commands(&cfg) })
+        let name = sanitize(name.as_deref().filter(|n| !n.trim().is_empty()).unwrap_or(&default_name));
+        if name.is_empty() {
+            return Err("пустое имя".into());
+        }
+        let target = imported_dir()?.join(format!("{name}.yaml"));
+        if target.exists() {
+            return Err(format!("«{name}» уже импортирован — выберите другое имя"));
+        }
+        write_private(&target, &raw)?;
+        Ok(ImportResult { count, exec: exec_commands(&cfg) })
+    })
+    .await
+    .map_err(err)?
 }
 
 #[derive(Serialize)]
@@ -362,16 +366,20 @@ fn delete_context_in_file(ctx: &Ctx) -> Result<String, String> {
 /// Single-context kubeconfig for kubectl/helm/k9s in a terminal tab. Relative cert paths are
 /// made absolute so the file works from its new location.
 #[tauri::command]
-pub fn k8s_shell_config(ctx: Ctx, namespace: Option<String>) -> Result<String, String> {
-    let src = PathBuf::from(&ctx.file);
-    let out = single_context(&src, &ctx.context, namespace.as_deref())?;
-    let dir = crate::store::config_dir()?.join("run");
-    fs::create_dir_all(&dir).map_err(err)?;
-    crate::store::restrict(&dir, 0o700)?;
-    let stem = src.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let path = dir.join(format!("{}.yaml", sanitize(&format!("{stem}-{}", ctx.context))));
-    write_private(&path, &serde_yaml_ng::to_string(&out).map_err(err)?)?;
-    Ok(path.to_string_lossy().into_owned())
+pub async fn k8s_shell_config(ctx: Ctx, namespace: Option<String>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let src = PathBuf::from(&ctx.file);
+        let out = single_context(&src, &ctx.context, namespace.as_deref())?;
+        let dir = crate::store::config_dir()?.join("run");
+        fs::create_dir_all(&dir).map_err(err)?;
+        crate::store::restrict(&dir, 0o700)?;
+        let stem = src.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let path = dir.join(format!("{}.yaml", sanitize(&format!("{stem}-{}", ctx.context))));
+        write_private(&path, &serde_yaml_ng::to_string(&out).map_err(err)?)?;
+        Ok(path.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(err)?
 }
 
 /// Saves text (logs of a pod or a workload) to a file the user picks. Returns the path, or None if cancelled.
@@ -397,23 +405,27 @@ pub async fn k8s_save_text(app: tauri::AppHandle, name: String, text: String) ->
 /// Copies the chosen contexts of a shared kubeconfig into OpsDeck's store, one file per context.
 /// Returns the created file names.
 #[tauri::command]
-pub fn k8s_import_contexts(file: String, contexts: Vec<String>) -> Result<Vec<String>, String> {
-    let src = PathBuf::from(&file);
-    let dir = imported_dir()?;
-    let mut created = Vec::new();
-    for name in contexts {
-        let cfg = single_context(&src, &name, None)?;
-        let base = sanitize(&name);
-        let mut target = dir.join(format!("{base}.yaml"));
-        let mut n = 2;
-        while target.exists() {
-            target = dir.join(format!("{base}-{n}.yaml"));
-            n += 1;
+pub async fn k8s_import_contexts(file: String, contexts: Vec<String>) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let src = PathBuf::from(&file);
+        let dir = imported_dir()?;
+        let mut created = Vec::new();
+        for name in contexts {
+            let cfg = single_context(&src, &name, None)?;
+            let base = sanitize(&name);
+            let mut target = dir.join(format!("{base}.yaml"));
+            let mut n = 2;
+            while target.exists() {
+                target = dir.join(format!("{base}-{n}.yaml"));
+                n += 1;
+            }
+            write_private(&target, &serde_yaml_ng::to_string(&cfg).map_err(err)?)?;
+            created.push(target.file_name().unwrap_or_default().to_string_lossy().into_owned());
         }
-        write_private(&target, &serde_yaml_ng::to_string(&cfg).map_err(err)?)?;
-        created.push(target.file_name().unwrap_or_default().to_string_lossy().into_owned());
-    }
-    Ok(created)
+        Ok(created)
+    })
+    .await
+    .map_err(err)?
 }
 
 /// A standalone kubeconfig with one context and the cluster/user it references.
@@ -474,8 +486,10 @@ pub fn k8s_prefs_get() -> K8sPrefs {
 }
 
 #[tauri::command]
-pub fn k8s_prefs_set(prefs: K8sPrefs) -> Result<(), String> {
-    crate::store::save_json(PREFS_FILE, &prefs)
+pub async fn k8s_prefs_set(prefs: K8sPrefs) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || crate::store::save_json(PREFS_FILE, &prefs))
+        .await
+        .map_err(err)?
 }
 
 fn ensure_writable(ctx: &Ctx) -> Result<(), String> {

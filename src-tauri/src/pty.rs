@@ -495,30 +495,64 @@ fn records_dir() -> Result<std::path::PathBuf, String> {
 
 /// Start writing this terminal's output to a text file; returns its path.
 #[tauri::command]
-pub fn pty_record_start(state: State<PtyState>, id: String, title: String) -> Result<String, String> {
+pub async fn pty_record_start(app: AppHandle, id: String, title: String) -> Result<String, String> {
+    // Already recording? Return the path without touching the disk again.
+    if let Some(path) = {
+        let state = app.state::<PtyState>();
+        let sessions = state.sessions.lock().unwrap();
+        let s = sessions.get(&id).ok_or("no such pty")?;
+        let path = s.recorder.lock().unwrap().as_ref().map(|r| r.path.to_string_lossy().into_owned());
+        path
+    } {
+        return Ok(path);
+    }
+
+    // Creating the file and writing the header may wait for a slow disk.
+    let (path, file) = tauri::async_runtime::spawn_blocking(move || {
+        let now = chrono::Local::now();
+        let safe: String = title.chars().map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '_' }).take(40).collect();
+        let path = records_dir()?.join(format!("{}_{}.log", now.format("%Y-%m-%d_%H-%M-%S"), safe.trim_matches('_')));
+        let file = std::fs::File::create(&path).map_err(err)?;
+        crate::store::restrict(&path, 0o600)?;
+        let mut file = std::io::BufWriter::new(file);
+        let _ = writeln!(file, "# OpsDeck — запись терминала «{title}», начата {}\n", now.format("%Y-%m-%d %H:%M:%S"));
+        Ok::<_, String>((path, file))
+    })
+    .await
+    .map_err(err)??;
+
+    let state = app.state::<PtyState>();
     let sessions = state.sessions.lock().unwrap();
-    let s = sessions.get(&id).ok_or("no such pty")?;
+    let Some(s) = sessions.get(&id) else {
+        // The tab was closed while the file was being created: don't leave an empty log behind.
+        drop(sessions);
+        let _ = std::fs::remove_file(&path);
+        return Err("no such pty".into());
+    };
     let mut rec = s.recorder.lock().unwrap();
     if let Some(r) = rec.as_ref() {
-        return Ok(r.path.to_string_lossy().into_owned());
+        // Another start won the race; keep its recording and remove the file we prepared.
+        let existing = r.path.to_string_lossy().into_owned();
+        drop(rec);
+        drop(sessions);
+        let _ = std::fs::remove_file(&path);
+        return Ok(existing);
     }
-    let now = chrono::Local::now();
-    let safe: String = title.chars().map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '_' }).take(40).collect();
-    let path = records_dir()?.join(format!("{}_{}.log", now.format("%Y-%m-%d_%H-%M-%S"), safe.trim_matches('_')));
-    let file = std::fs::File::create(&path).map_err(err)?;
-    crate::store::restrict(&path, 0o600)?;
-    let mut file = std::io::BufWriter::new(file);
-    let _ = writeln!(file, "# OpsDeck — запись терминала «{title}», начата {}\n", now.format("%Y-%m-%d %H:%M:%S"));
     *rec = Some(Recording { file, path: path.clone() });
     Ok(path.to_string_lossy().into_owned())
 }
 
 /// Stop recording; returns the log path (None if it wasn't recording).
 #[tauri::command]
-pub fn pty_record_stop(state: State<PtyState>, id: String) -> Option<String> {
-    let sessions = state.sessions.lock().unwrap();
-    let r = sessions.get(&id)?.recorder.lock().unwrap().take()?;
-    Some(r.finish().to_string_lossy().into_owned())
+pub async fn pty_record_stop(app: AppHandle, id: String) -> Option<String> {
+    let recording = {
+        let state = app.state::<PtyState>();
+        let sessions = state.sessions.lock().unwrap();
+        let recording = sessions.get(&id)?.recorder.lock().unwrap().take()?;
+        recording
+    };
+    // finish flushes the file; waiting for the disk is not the UI's job
+    tauri::async_runtime::spawn_blocking(move || recording.finish().to_string_lossy().into_owned()).await.ok()
 }
 
 #[tauri::command]

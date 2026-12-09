@@ -400,49 +400,53 @@ pub struct TermSpec {
 /// started detached; terminal editors come back as a spec for a new terminal tab.
 /// `editor` = "custom" uses `custom`: a command line with {path}, {line}, {dir} placeholders.
 #[tauri::command]
-pub fn editor_open(editor: String, path: String, line: Option<u32>, custom: Option<String>) -> Result<Option<TermSpec>, String> {
-    let p = expand(&path);
-    if !p.exists() {
-        return Err(format!("нет такого пути: {}", p.display()));
-    }
-    let file = p.to_string_lossy().into_owned();
-    let dir = if p.is_dir() { p.clone() } else { p.parent().map(Path::to_path_buf).unwrap_or_default() };
-    let line = line.filter(|_| p.is_file());
+pub async fn editor_open(editor: String, path: String, line: Option<u32>, custom: Option<String>) -> Result<Option<TermSpec>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let p = expand(&path);
+        if !p.exists() {
+            return Err(format!("нет такого пути: {}", p.display()));
+        }
+        let file = p.to_string_lossy().into_owned();
+        let dir = if p.is_dir() { p.clone() } else { p.parent().map(Path::to_path_buf).unwrap_or_default() };
+        let line = line.filter(|_| p.is_file());
 
-    if editor == "custom" {
-        let tpl = custom.unwrap_or_default();
-        let mut words = tpl.split_whitespace();
-        let program = words.next().ok_or("команда редактора не задана")?.to_string();
-        let args: Vec<String> = words
-            .map(|w| {
-                w.replace("{path}", &file)
-                    .replace("{line}", &line.unwrap_or(1).to_string())
-                    .replace("{dir}", &dir.to_string_lossy())
-            })
-            .collect();
-        return spawn_detached(&program, &args, &dir).map(|_| None);
-    }
+        if editor == "custom" {
+            let tpl = custom.unwrap_or_default();
+            let mut words = tpl.split_whitespace();
+            let program = words.next().ok_or("команда редактора не задана")?.to_string();
+            let args: Vec<String> = words
+                .map(|w| {
+                    w.replace("{path}", &file)
+                        .replace("{line}", &line.unwrap_or(1).to_string())
+                        .replace("{dir}", &dir.to_string_lossy())
+                })
+                .collect();
+            return spawn_detached(&program, &args, &dir).map(|_| None);
+        }
 
-    let k = KNOWN.iter().find(|k| k.id == editor).ok_or("неизвестный редактор")?;
-    let bin = k.bins.iter().find_map(|b| find_bin(b)).ok_or_else(|| format!("{} не найден", k.name))?;
-    let args: Vec<String> = match (line, k.goto) {
-        (None, _) => vec![file.clone()],
-        (Some(n), Goto::VsCode) => vec!["-g".into(), format!("{file}:{n}")],
-        (Some(n), Goto::Colon | Goto::Helix) => vec![format!("{file}:{n}")],
-        (Some(n), Goto::JetBrains) => vec!["--line".into(), n.to_string(), file.clone()],
-        (Some(n), Goto::Kate) => vec!["-l".into(), n.to_string(), file.clone()],
-        (Some(n), Goto::Plus) => vec![format!("+{n}"), file.clone()],
-    };
-    if k.tui {
-        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        return Ok(Some(TermSpec {
-            program: bin.to_string_lossy().into_owned(),
-            args,
-            cwd: dir.to_string_lossy().into_owned(),
-            title: format!("{} {name}", k.bins[0]),
-        }));
-    }
-    spawn_detached(&bin.to_string_lossy(), &args, &dir).map(|_| None)
+        let k = KNOWN.iter().find(|k| k.id == editor).ok_or("неизвестный редактор")?;
+        let bin = k.bins.iter().find_map(|b| find_bin(b)).ok_or_else(|| format!("{} не найден", k.name))?;
+        let args: Vec<String> = match (line, k.goto) {
+            (None, _) => vec![file.clone()],
+            (Some(n), Goto::VsCode) => vec!["-g".into(), format!("{file}:{n}")],
+            (Some(n), Goto::Colon | Goto::Helix) => vec![format!("{file}:{n}")],
+            (Some(n), Goto::JetBrains) => vec!["--line".into(), n.to_string(), file.clone()],
+            (Some(n), Goto::Kate) => vec!["-l".into(), n.to_string(), file.clone()],
+            (Some(n), Goto::Plus) => vec![format!("+{n}"), file.clone()],
+        };
+        if k.tui {
+            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            return Ok(Some(TermSpec {
+                program: bin.to_string_lossy().into_owned(),
+                args,
+                cwd: dir.to_string_lossy().into_owned(),
+                title: format!("{} {name}", k.bins[0]),
+            }));
+        }
+        spawn_detached(&bin.to_string_lossy(), &args, &dir).map(|_| None)
+    })
+    .await
+    .map_err(crate::store::err)?
 }
 
 fn spawn_detached(program: &str, args: &[String], cwd: &Path) -> Result<(), String> {

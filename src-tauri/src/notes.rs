@@ -319,7 +319,7 @@ pub(crate) fn remember(path: &str, name: Option<&str>) -> Result<(), String> {
 fn activate(path: &str) -> Result<(), String> {
     let mut s = settings::load();
     s.obsidian_vault = path.to_string();
-    settings::settings_set(s)
+    settings::save(s)
 }
 
 #[tauri::command]

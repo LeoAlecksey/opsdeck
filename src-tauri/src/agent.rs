@@ -567,8 +567,10 @@ pub fn agent_policy() -> Policy {
 }
 
 #[tauri::command]
-pub fn agent_policy_save(policy: Policy) -> Result<(), String> {
-    crate::store::save_json(FILE, &policy)
+pub async fn agent_policy_save(policy: Policy) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || crate::store::save_json(FILE, &policy))
+        .await
+        .map_err(crate::store::err)?
 }
 
 #[derive(Serialize)]
@@ -709,14 +711,18 @@ pub fn agent_brain() -> crate::ai::Brain {
 
 /// Что агент делал: последние записи журнала, новые первыми.
 #[tauri::command]
-pub fn agent_audit(limit: usize) -> Vec<serde_json::Value> {
-    let Ok(dir) = crate::store::config_dir() else { return Vec::new() };
-    let Ok(text) = std::fs::read_to_string(dir.join(AUDIT)) else { return Vec::new() };
-    text.lines()
-        .rev()
-        .take(limit.clamp(1, 1000))
-        .filter_map(|l| serde_json::from_str(l).ok())
-        .collect()
+pub async fn agent_audit(limit: usize) -> Vec<serde_json::Value> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let Ok(dir) = crate::store::config_dir() else { return Vec::new() };
+        let Ok(text) = std::fs::read_to_string(dir.join(AUDIT)) else { return Vec::new() };
+        text.lines()
+            .rev()
+            .take(limit.clamp(1, 1000))
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
 }
 
 #[cfg(test)]
