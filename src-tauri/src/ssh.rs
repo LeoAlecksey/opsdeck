@@ -535,9 +535,9 @@ pub fn clean_note(text: &str) -> String {
     t.chars().take(NOTE_MAX).collect::<String>().trim_end().to_string()
 }
 
-/// Контекст для ИИ о хосте; пустой текст убирает его.
-#[tauri::command]
-pub fn ssh_note_set(key: String, text: String) -> Result<(), String> {
+/// Контекст для ИИ о хосте; пустой текст убирает его. Вызывается и из команд, и из
+/// `ssh_delete`; сам по себе файловый, поэтому команда уводит его в фоновый поток.
+pub(crate) fn note_set(key: String, text: String) -> Result<(), String> {
     if !note_key_ok(&key) {
         return Err("неизвестный хост".into());
     }
@@ -549,6 +549,13 @@ pub fn ssh_note_set(key: String, text: String) -> Result<(), String> {
         notes.insert(key, text);
     }
     store::save_json(NOTES_FILE, &notes)
+}
+
+#[tauri::command]
+pub async fn ssh_note_set(key: String, text: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || note_set(key, text))
+        .await
+        .map_err(store::err)?
 }
 
 /// Контекст хостов по именам, как их видит модель (агент получает хосты по имени): свои хосты —
@@ -580,22 +587,26 @@ pub fn ssh_local_user() -> String {
 
 /// Private key candidates in ~/.ssh (files that have a matching .pub, or start with id_).
 #[tauri::command]
-pub fn ssh_keys() -> Vec<String> {
-    let dir = ssh_dir();
-    let mut keys: Vec<String> = std::fs::read_dir(&dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_file() && p.extension().is_none_or(|e| e != "pub"))
-        .filter(|p| {
-            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-            dir.join(format!("{name}.pub")).exists() || name.starts_with("id_")
-        })
-        .map(|p| p.to_string_lossy().into_owned())
-        .collect();
-    keys.sort();
-    keys
+pub async fn ssh_keys() -> Vec<String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let dir = ssh_dir();
+        let mut keys: Vec<String> = std::fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_file() && p.extension().is_none_or(|e| e != "pub"))
+            .filter(|p| {
+                let name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+                dir.join(format!("{name}.pub")).exists() || name.starts_with("id_")
+            })
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        keys.sort();
+        keys
+    })
+    .await
+    .unwrap_or_default()
 }
 
 /// Права на приватный ключ: ssh отказывается читать ключ, доступный не только владельцу (#86).
@@ -655,9 +666,8 @@ fn key_path(path: &str) -> Result<PathBuf, String> {
 }
 
 /// Проверка прав на ключ перед подключением.
-#[tauri::command]
-pub fn ssh_key_perms(path: String) -> Result<KeyPerms, String> {
-    let p = key_path(&path)?;
+fn key_perms(path: &str) -> Result<KeyPerms, String> {
+    let p = key_path(path)?;
     #[cfg(windows)]
     {
         let me = ssh_local_user();
@@ -688,10 +698,16 @@ pub fn ssh_key_perms(path: String) -> Result<KeyPerms, String> {
     }
 }
 
-/// Сузить права на ключ до тех, что принимает ssh.
 #[tauri::command]
-pub fn ssh_key_fix_perms(path: String) -> Result<KeyPerms, String> {
-    let p = key_path(&path)?;
+pub async fn ssh_key_perms(path: String) -> Result<KeyPerms, String> {
+    tauri::async_runtime::spawn_blocking(move || key_perms(&path))
+        .await
+        .map_err(store::err)?
+}
+
+/// Сузить права на ключ до тех, что принимает ssh.
+fn key_fix_perms(path: &str) -> Result<KeyPerms, String> {
+    let p = key_path(path)?;
     #[cfg(windows)]
     {
         let me = ssh_local_user();
@@ -717,7 +733,14 @@ pub fn ssh_key_fix_perms(path: String) -> Result<KeyPerms, String> {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
     }
-    ssh_key_perms(path)
+    key_perms(path)
+}
+
+#[tauri::command]
+pub async fn ssh_key_fix_perms(path: String) -> Result<KeyPerms, String> {
+    tauri::async_runtime::spawn_blocking(move || key_fix_perms(&path))
+        .await
+        .map_err(store::err)?
 }
 
 fn valid_user(u: &str) -> bool {
@@ -735,87 +758,103 @@ fn valid_jump(j: &str) -> bool {
 }
 
 #[tauri::command]
-pub fn ssh_save(host: SshHost, secret: Option<String>) -> Result<(), String> {
-    if !store::valid_id(&host.id) {
-        return Err("invalid id".into());
-    }
-    if !valid_host(&host.host) {
-        return Err("некорректный адрес".into());
-    }
-    if !valid_user(&host.user) {
-        return Err("некорректный пользователь".into());
-    }
-    if !host.jump.is_empty() && !valid_jump(&host.jump) {
-        return Err("некорректный jump-хост (формат user@host:port)".into());
-    }
-    if host.identity_file.starts_with('-') {
-        return Err("некорректный путь к ключу".into());
-    }
-    if host.auth == "keepass" && host.keepass_entry.is_empty() {
-        return Err("выберите запись KeePass".into());
-    }
-    if host.auth == "passbolt" && host.passbolt_entry.is_empty() {
-        return Err("выберите запись Passbolt".into());
-    }
-    if host.auth == "gopass" && host.gopass_entry.is_empty() {
-        return Err("выберите запись gopass".into());
-    }
-    if let Some(s) = secret.filter(|s| !s.is_empty()) {
-        store::secret_set(&secret_key(&host.id), &s)?;
-    }
-    let mut list = load()?;
-    match list.iter_mut().find(|h| h.id == host.id) {
-        Some(h) => *h = host,
-        None => list.push(host),
-    }
-    store::save_json(FILE, &list)
+pub async fn ssh_save(host: SshHost, secret: Option<String>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if !store::valid_id(&host.id) {
+            return Err("invalid id".into());
+        }
+        if !valid_host(&host.host) {
+            return Err("некорректный адрес".into());
+        }
+        if !valid_user(&host.user) {
+            return Err("некорректный пользователь".into());
+        }
+        if !host.jump.is_empty() && !valid_jump(&host.jump) {
+            return Err("некорректный jump-хост (формат user@host:port)".into());
+        }
+        if host.identity_file.starts_with('-') {
+            return Err("некорректный путь к ключу".into());
+        }
+        if host.auth == "keepass" && host.keepass_entry.is_empty() {
+            return Err("выберите запись KeePass".into());
+        }
+        if host.auth == "passbolt" && host.passbolt_entry.is_empty() {
+            return Err("выберите запись Passbolt".into());
+        }
+        if host.auth == "gopass" && host.gopass_entry.is_empty() {
+            return Err("выберите запись gopass".into());
+        }
+        if let Some(s) = secret.filter(|s| !s.is_empty()) {
+            store::secret_set(&secret_key(&host.id), &s)?;
+        }
+        let mut list = load()?;
+        match list.iter_mut().find(|h| h.id == host.id) {
+            Some(h) => *h = host,
+            None => list.push(host),
+        }
+        store::save_json(FILE, &list)
+    })
+    .await
+    .map_err(store::err)?
 }
 
 /// Put a ~/.ssh/config host into a group (empty = back to the comment / ungrouped).
 #[tauri::command]
-pub fn ssh_config_group(alias: String, group: String) -> Result<(), String> {
-    let mut groups: HashMap<String, String> = store::load_json(GROUPS_FILE)?;
-    let group = group.trim().to_string();
-    if group.is_empty() {
-        groups.remove(&alias);
-    } else {
-        groups.insert(alias, group);
-    }
-    store::save_json(GROUPS_FILE, &groups)
+pub async fn ssh_config_group(alias: String, group: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut groups: HashMap<String, String> = store::load_json(GROUPS_FILE)?;
+        let group = group.trim().to_string();
+        if group.is_empty() {
+            groups.remove(&alias);
+        } else {
+            groups.insert(alias, group);
+        }
+        store::save_json(GROUPS_FILE, &groups)
+    })
+    .await
+    .map_err(store::err)?
 }
 
 /// Rename a group everywhere: own profiles and ~/.ssh/config assignments. Hosts grouped only by a
 /// `# group:` comment keep it (the ssh config is not edited); they get an override instead.
 #[tauri::command]
-pub fn ssh_group_rename(from: String, to: String) -> Result<(), String> {
-    let to = to.trim().to_string();
-    let mut list = load()?;
-    for h in list.iter_mut().filter(|h| h.group == from) {
-        h.group = to.clone();
-    }
-    store::save_json(FILE, &list)?;
-    let mut groups: HashMap<String, String> = store::load_json(GROUPS_FILE)?;
-    let hits: Vec<String> = parse_config()
-        .into_iter()
-        .filter(|h| groups.get(&h.alias).unwrap_or(&h.group) == &from)
-        .map(|h| h.alias)
-        .collect();
-    for alias in hits {
-        groups.insert(alias, to.clone());
-    }
-    groups.retain(|_, g| !g.is_empty());
-    store::save_json(GROUPS_FILE, &groups)
+pub async fn ssh_group_rename(from: String, to: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let to = to.trim().to_string();
+        let mut list = load()?;
+        for h in list.iter_mut().filter(|h| h.group == from) {
+            h.group = to.clone();
+        }
+        store::save_json(FILE, &list)?;
+        let mut groups: HashMap<String, String> = store::load_json(GROUPS_FILE)?;
+        let hits: Vec<String> = parse_config()
+            .into_iter()
+            .filter(|h| groups.get(&h.alias).unwrap_or(&h.group) == &from)
+            .map(|h| h.alias)
+            .collect();
+        for alias in hits {
+            groups.insert(alias, to.clone());
+        }
+        groups.retain(|_, g| !g.is_empty());
+        store::save_json(GROUPS_FILE, &groups)
+    })
+    .await
+    .map_err(store::err)?
 }
 
 #[tauri::command]
-pub fn ssh_delete(id: String) -> Result<(), String> {
-    let mut list = load()?;
-    list.retain(|h| h.id != id);
-    store::secret_delete(&secret_key(&id));
-    store::save_json(FILE, &list)?;
-    // контекст удалённого хоста не нужен; ошибка тут не повод считать удаление несостоявшимся
-    let _ = ssh_note_set(format!("id:{id}"), String::new());
-    Ok(())
+pub async fn ssh_delete(id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut list = load()?;
+        list.retain(|h| h.id != id);
+        store::secret_delete(&secret_key(&id));
+        store::save_json(FILE, &list)?;
+        // контекст удалённого хоста не нужен; ошибка тут не повод считать удаление несостоявшимся
+        let _ = note_set(format!("id:{id}"), String::new());
+        Ok(())
+    })
+    .await
+    .map_err(store::err)?
 }
 
 #[derive(Serialize)]
@@ -920,18 +959,18 @@ mod tests {
         };
         crate::store::save_json(super::FILE, &vec![host("h1", "web-1"), host("h2", "db-1")]).unwrap();
         crate::store::save_json(super::NOTES_FILE, &std::collections::HashMap::<String, String>::new()).unwrap();
-        super::ssh_note_set("alias:web-1".into(), "из ssh config".into()).unwrap();
-        super::ssh_note_set("alias:cache".into(), "redis".into()).unwrap();
-        super::ssh_note_set("id:h1".into(), "свой хост".into()).unwrap();
-        super::ssh_note_set("id:h2".into(), "PostgreSQL".into()).unwrap();
-        assert!(super::ssh_note_set("../x".into(), "y".into()).is_err());
+        super::note_set("alias:web-1".into(), "из ssh config".into()).unwrap();
+        super::note_set("alias:cache".into(), "redis".into()).unwrap();
+        super::note_set("id:h1".into(), "свой хост".into()).unwrap();
+        super::note_set("id:h2".into(), "PostgreSQL".into()).unwrap();
+        assert!(super::note_set("../x".into(), "y".into()).is_err());
         let by_name = super::notes_by_name();
         assert_eq!(by_name.get("web-1").map(String::as_str), Some("свой хост"));
         assert_eq!(by_name.get("cache").map(String::as_str), Some("redis"));
         // пустой текст убирает заметку (так её убирает и ssh_delete — сам он тут не вызывается:
         // он ходит в хранилище паролей, а settings::tests считают такие обращения во всём процессе)
-        super::ssh_note_set("alias:cache".into(), "  ".into()).unwrap();
-        super::ssh_note_set("id:h2".into(), String::new()).unwrap();
+        super::note_set("alias:cache".into(), "  ".into()).unwrap();
+        super::note_set("id:h2".into(), String::new()).unwrap();
         let by_name = super::notes_by_name();
         assert!(!by_name.contains_key("cache") && !by_name.contains_key("db-1"), "{by_name:?}");
         let _ = std::fs::remove_file(crate::store::config_dir().unwrap().join(super::NOTES_FILE));

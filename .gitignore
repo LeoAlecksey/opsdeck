@@ -5,3 +5,4 @@ src-tauri/gen/
 test-results/
 playwright-report/
 /CLAUDE.md
+/update_arch.md

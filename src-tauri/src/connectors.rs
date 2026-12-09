@@ -143,99 +143,115 @@ pub(crate) fn load() -> Result<Vec<Connector>, String> {
 }
 
 #[tauri::command]
-pub fn connectors_list() -> Result<Vec<Connector>, String> {
-    let mut list = load()?;
-    // older configs could keep a pasted token in the login field (plain text on disk):
-    // token auth never uses the login, so drop it — the token itself is in the keyring
-    if list.iter().any(|c| c.auth == "token" && !c.username.is_empty()) {
-        for c in list.iter_mut().filter(|c| c.auth == "token") {
-            c.username.clear();
+pub async fn connectors_list() -> Result<Vec<Connector>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let mut list = load()?;
+        // older configs could keep a pasted token in the login field (plain text on disk):
+        // token auth never uses the login, so drop it — the token itself is in the keyring
+        if list.iter().any(|c| c.auth == "token" && !c.username.is_empty()) {
+            for c in list.iter_mut().filter(|c| c.auth == "token") {
+                c.username.clear();
+            }
+            store::save_json(FILE, &list)?;
         }
-        store::save_json(FILE, &list)?;
-    }
-    Ok(list)
+        Ok(list)
+    })
+    .await
+    .map_err(store::err)?
 }
 
 /// `secret`, `basic_secret` (password of `basic_user`): Some(non-empty) replaces the stored one,
 /// None/empty keeps it.
 #[tauri::command]
-pub fn connector_save(
+pub async fn connector_save(
     mut connector: Connector,
     secret: Option<String>,
     basic_secret: Option<String>,
 ) -> Result<(), String> {
-    if !store::valid_id(&connector.id) {
-        return Err("invalid id".into());
-    }
-    // an AI analyzer may only push (no feed URL to poll)
-    if !(connector.kind == "ai" && connector.url.trim().is_empty()) {
-        let url = Url::parse(&connector.url).map_err(|e| format!("bad URL: {e}"))?;
-        if !matches!(url.scheme(), "http" | "https") {
-            return Err("URL must be http(s)".into());
+    tauri::async_runtime::spawn_blocking(move || {
+        if !store::valid_id(&connector.id) {
+            return Err("invalid id".into());
         }
-    }
-    if connector.auth == "token" {
-        connector.username.clear(); // the login is unused with a token; never keep secrets here
-    }
-    if connector.kind == "ai" && connector.ingest_token.len() < 16 {
-        connector.ingest_token = load()?
-            .into_iter()
-            .find(|c| c.id == connector.id && c.ingest_token.len() >= 16)
-            .map(|c| c.ingest_token)
-            .unwrap_or_else(new_token);
-    }
-    if connector.auth == "keepass" && connector.keepass_entry.is_empty() {
-        return Err("выберите запись KeePass".into());
-    }
-    if connector.auth == "passbolt" && connector.passbolt_entry.is_empty() {
-        return Err("выберите запись Passbolt".into());
-    }
-    if connector.auth == "gopass" && connector.gopass_entry.is_empty() {
-        return Err("выберите запись gopass".into());
-    }
-    let basic_secret = basic_secret.filter(|s| !s.is_empty());
-    if !connector.basic_user.is_empty()
-        && basic_secret.is_none()
-        && store::secret_get(&keyring_entry_basic(&connector.id)).is_none()
-    {
-        return Err("задайте пароль Basic auth".into());
-    }
-    let _forget = ForgetOnDrop(connector.id.clone());
-    if let Some(s) = secret.filter(|s| !s.is_empty()) {
-        store::secret_set(&keyring_entry(&connector.id), &s)?;
-    }
-    if connector.basic_user.is_empty() {
-        store::secret_delete(&keyring_entry_basic(&connector.id));
-    } else if let Some(s) = basic_secret {
-        store::secret_set(&keyring_entry_basic(&connector.id), &s)?;
-    }
-    let mut list = load()?;
-    match list.iter_mut().find(|c| c.id == connector.id) {
-        Some(c) => *c = connector,
-        None => list.push(connector),
-    }
-    store::save_json(FILE, &list)
+        // an AI analyzer may only push (no feed URL to poll)
+        if !(connector.kind == "ai" && connector.url.trim().is_empty()) {
+            let url = Url::parse(&connector.url).map_err(|e| format!("bad URL: {e}"))?;
+            if !matches!(url.scheme(), "http" | "https") {
+                return Err("URL must be http(s)".into());
+            }
+        }
+        if connector.auth == "token" {
+            connector.username.clear(); // the login is unused with a token; never keep secrets here
+        }
+        if connector.kind == "ai" && connector.ingest_token.len() < 16 {
+            connector.ingest_token = load()?
+                .into_iter()
+                .find(|c| c.id == connector.id && c.ingest_token.len() >= 16)
+                .map(|c| c.ingest_token)
+                .unwrap_or_else(new_token);
+        }
+        if connector.auth == "keepass" && connector.keepass_entry.is_empty() {
+            return Err("выберите запись KeePass".into());
+        }
+        if connector.auth == "passbolt" && connector.passbolt_entry.is_empty() {
+            return Err("выберите запись Passbolt".into());
+        }
+        if connector.auth == "gopass" && connector.gopass_entry.is_empty() {
+            return Err("выберите запись gopass".into());
+        }
+        let basic_secret = basic_secret.filter(|s| !s.is_empty());
+        if !connector.basic_user.is_empty()
+            && basic_secret.is_none()
+            && store::secret_get(&keyring_entry_basic(&connector.id)).is_none()
+        {
+            return Err("задайте пароль Basic auth".into());
+        }
+        let _forget = ForgetOnDrop(connector.id.clone());
+        if let Some(s) = secret.filter(|s| !s.is_empty()) {
+            store::secret_set(&keyring_entry(&connector.id), &s)?;
+        }
+        if connector.basic_user.is_empty() {
+            store::secret_delete(&keyring_entry_basic(&connector.id));
+        } else if let Some(s) = basic_secret {
+            store::secret_set(&keyring_entry_basic(&connector.id), &s)?;
+        }
+        let mut list = load()?;
+        match list.iter_mut().find(|c| c.id == connector.id) {
+            Some(c) => *c = connector,
+            None => list.push(connector),
+        }
+        store::save_json(FILE, &list)
+    })
+    .await
+    .map_err(store::err)?
 }
 
 /// New push token for an AI connector (the old one stops working immediately).
 #[tauri::command]
-pub fn connector_regen_token(id: String) -> Result<String, String> {
-    let mut list = load()?;
-    let c = list.iter_mut().find(|c| c.id == id && c.kind == "ai").ok_or("AI-коннектор не найден")?;
-    c.ingest_token = new_token();
-    let token = c.ingest_token.clone();
-    store::save_json(FILE, &list)?;
-    Ok(token)
+pub async fn connector_regen_token(id: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut list = load()?;
+        let c = list.iter_mut().find(|c| c.id == id && c.kind == "ai").ok_or("AI-коннектор не найден")?;
+        c.ingest_token = new_token();
+        let token = c.ingest_token.clone();
+        store::save_json(FILE, &list)?;
+        Ok(token)
+    })
+    .await
+    .map_err(store::err)?
 }
 
 #[tauri::command]
-pub fn connector_delete(id: String) -> Result<(), String> {
-    let mut list = load()?;
-    list.retain(|c| c.id != id);
-    store::secret_delete(&keyring_entry(&id));
-    store::secret_delete(&keyring_entry_basic(&id));
-    forget_secrets(&id);
-    store::save_json(FILE, &list)
+pub async fn connector_delete(id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut list = load()?;
+        list.retain(|c| c.id != id);
+        store::secret_delete(&keyring_entry(&id));
+        store::secret_delete(&keyring_entry_basic(&id));
+        forget_secrets(&id);
+        store::save_json(FILE, &list)
+    })
+    .await
+    .map_err(store::err)?
 }
 
 /// HTTP Basic auth of the web server in front of the connector, if configured.

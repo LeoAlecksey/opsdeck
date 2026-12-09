@@ -120,6 +120,7 @@ pub fn run() {
         .invoke_handler(diag::track(tauri::generate_handler![
             pty::pty_spawn,
             pty::pty_write,
+            pty::pty_ack,
             pty::pty_resize,
             pty::pty_kill,
             pty::pty_adopt,
@@ -158,10 +159,12 @@ pub fn run() {
             k8s::k8s_list,
             k8s::k8s_names,
             k8s::k8s_get_yaml,
+            k8s::k8s_secret_data,
             k8s::k8s_apply_yaml,
             k8s::k8s_create_yaml,
             k8s::k8s_secret_set,
             k8s::k8s_delete,
+            k8s::k8s_cleanup_pods,
             k8s::k8s_scale,
             k8s::k8s_restart,
             k8s::k8s_logs_start,
@@ -394,3 +397,45 @@ pub fn run() {
         });
 }
 
+
+#[cfg(test)]
+mod tests {
+    /// A synchronous tauri command runs on the UI thread (diag.rs logs it as "slow command on UI
+    /// thread"): keyring, disk and process work must stay in `async` commands so the window keeps
+    /// painting. Checking the signature at compile time costs nothing and fails if one of them is
+    /// turned back into `sync`. A function item is only mentioned, never called.
+    #[test]
+    fn io_commands_stay_off_the_ui_thread() {
+        macro_rules! assert_async {
+            ($f:path $(, $arg:ty)*) => {{
+                fn is_async<Fut: std::future::Future>(_: impl FnOnce($($arg),*) -> Fut) {}
+                is_async($f);
+            }};
+        }
+        use tauri::AppHandle;
+        assert_async!(crate::settings::settings_set, crate::settings::Settings);
+        assert_async!(crate::connectors::connectors_list);
+        assert_async!(crate::connectors::connector_save, crate::connectors::Connector, Option<String>, Option<String>);
+        assert_async!(crate::db::db_list);
+        assert_async!(crate::db::db_save, crate::db::DbProfile, Option<String>);
+        assert_async!(crate::ai::ai_remove, AppHandle);
+        assert_async!(crate::ai::ai_remove_model, AppHandle, String);
+        assert_async!(crate::ai::ai_set_ctx, AppHandle, u32);
+        assert_async!(crate::k8s::k8s_contexts);
+        assert_async!(crate::k8s::k8s_import, Option<String>, Option<String>, Option<String>);
+        assert_async!(crate::k8s::k8s_prefs_set, crate::k8s::K8sPrefs);
+        assert_async!(crate::ssh::ssh_keys);
+        assert_async!(crate::ssh::ssh_key_perms, String);
+        assert_async!(crate::ssh::ssh_key_fix_perms, String);
+        assert_async!(crate::ssh::ssh_save, crate::ssh::SshHost, Option<String>);
+        assert_async!(crate::agent::agent_policy_save, crate::agent::Policy);
+        assert_async!(crate::agent::agent_audit, usize);
+        assert_async!(crate::pty::pty_record_start, AppHandle, String, String);
+        assert_async!(crate::pty::pty_record_stop, AppHandle, String);
+        assert_async!(crate::editor::editor_open, String, String, Option<u32>, Option<String>);
+        assert_async!(crate::notes::vault_open, String, Option<String>);
+        assert_async!(crate::notes::vault_create, String, String);
+        assert_async!(crate::notes::vault_activate, String);
+        assert_async!(crate::notes::vault_forget, String);
+    }
+}
