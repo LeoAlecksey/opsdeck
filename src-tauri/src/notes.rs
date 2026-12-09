@@ -351,17 +351,21 @@ pub async fn vaults_list() -> Result<Vaults, String> {
 
 /// Open an existing folder as a vault (an Obsidian vault or any folder with .md) and make it active.
 #[tauri::command]
-pub fn vault_open(path: String, name: Option<String>) -> Result<(), String> {
-    let p = crate::editor::expand(&path);
-    if !p.exists() {
-        return Err(format!("папка «{}» не найдена", path.trim()));
-    }
-    if !p.is_dir() {
-        return Err(format!("«{}» указывает на файл, а не папку", path.trim()));
-    }
-    let path = p.canonicalize().map(crate::store::clean_path_buf).map_err(err)?.to_string_lossy().into_owned();
-    remember(&path, name.as_deref().filter(|n| !n.trim().is_empty()))?;
-    activate(&path)
+pub async fn vault_open(path: String, name: Option<String>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let p = crate::editor::expand(&path);
+        if !p.exists() {
+            return Err(format!("папка «{}» не найдена", path.trim()));
+        }
+        if !p.is_dir() {
+            return Err(format!("«{}» указывает на файл, а не папку", path.trim()));
+        }
+        let path = p.canonicalize().map(crate::store::clean_path_buf).map_err(err)?.to_string_lossy().into_owned();
+        remember(&path, name.as_deref().filter(|n| !n.trim().is_empty()))?;
+        activate(&path)
+    })
+    .await
+    .map_err(err)?
 }
 
 #[derive(Serialize)]
@@ -411,48 +415,60 @@ pub async fn vault_validate_path(path: String) -> Result<VaultCheck, String> {
 
 /// New vault: `parent/name`, with a first note; becomes active.
 #[tauri::command]
-pub fn vault_create(parent: String, name: String) -> Result<String, String> {
-    let name = name.trim();
-    if name.is_empty() || name.contains('/') || name.starts_with('.') {
-        return Err("недопустимое имя хранилища".into());
-    }
-    let dir = crate::editor::expand(&parent).join(name);
-    if dir.exists() && fs::read_dir(&dir).map_err(err)?.next().is_some() {
-        return Err(format!("{} уже существует и не пустая — выберите «Открыть папку»", dir.display()));
-    }
-    fs::create_dir_all(&dir).map_err(err)?;
-    fs::write(
-        dir.join("Начало.md"),
-        format!(
-            "# {name}\n\nЭто новое хранилище заметок OpsDeck — обычная папка с .md, её можно открыть и в Obsidian.\n\n\
-             ## Теги\nДобавляются кнопкой «＋ тег» над заметкой или прямо в тексте: #идея #infra\n\n\
-             ## Задачи\nКнопка «＋ Задача» вставит строку вроде этой; все задачи из всех заметок — в разделе «Задачи».\n\n\
-             - [ ] Разобраться с OpsDeck 📅 {}\n",
-            chrono::Local::now().format("%Y-%m-%d")
-        ),
-    )
-    .map_err(err)?;
-    let path = dir.canonicalize().map(crate::store::clean_path_buf).map_err(err)?.to_string_lossy().into_owned();
-    remember(&path, Some(name))?;
-    activate(&path)?;
-    Ok(path)
+pub async fn vault_create(parent: String, name: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let name = name.trim();
+        if name.is_empty() || name.contains('/') || name.starts_with('.') {
+            return Err("недопустимое имя хранилища".into());
+        }
+        let dir = crate::editor::expand(&parent).join(name);
+        if dir.exists() && fs::read_dir(&dir).map_err(err)?.next().is_some() {
+            return Err(format!("{} уже существует и не пустая — выберите «Открыть папку»", dir.display()));
+        }
+        fs::create_dir_all(&dir).map_err(err)?;
+        fs::write(
+            dir.join("Начало.md"),
+            format!(
+                "# {name}\n\nЭто новое хранилище заметок OpsDeck — обычная папка с .md, её можно открыть и в Obsidian.\n\n\
+                 ## Теги\nДобавляются кнопкой «＋ тег» над заметкой или прямо в тексте: #идея #infra\n\n\
+                 ## Задачи\nКнопка «＋ Задача» вставит строку вроде этой; все задачи из всех заметок — в разделе «Задачи».\n\n\
+                 - [ ] Разобраться с OpsDeck 📅 {}\n",
+                chrono::Local::now().format("%Y-%m-%d")
+            ),
+        )
+        .map_err(err)?;
+        let path = dir.canonicalize().map(crate::store::clean_path_buf).map_err(err)?.to_string_lossy().into_owned();
+        remember(&path, Some(name))?;
+        activate(&path)?;
+        Ok(path)
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
-pub fn vault_activate(path: String) -> Result<(), String> {
-    if !Path::new(&path).is_dir() {
-        return Err(format!("папки {path} больше нет"));
-    }
-    remember(&path, None)?;
-    activate(&path)
+pub async fn vault_activate(path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if !Path::new(&path).is_dir() {
+            return Err(format!("папки {path} больше нет"));
+        }
+        remember(&path, None)?;
+        activate(&path)
+    })
+    .await
+    .map_err(err)?
 }
 
 /// Remove from the list only; the folder stays on disk.
 #[tauri::command]
-pub fn vault_forget(path: String) -> Result<(), String> {
-    let mut list = known();
-    list.retain(|v| v.path != path);
-    store::save_json(VAULTS, &list)
+pub async fn vault_forget(path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut list = known();
+        list.retain(|v| v.path != path);
+        store::save_json(VAULTS, &list)
+    })
+    .await
+    .map_err(err)?
 }
 
 // ---------- tags ----------

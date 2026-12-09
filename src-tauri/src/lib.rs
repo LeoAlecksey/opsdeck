@@ -432,5 +432,9 @@ mod tests {
         assert_async!(crate::pty::pty_record_start, AppHandle, String, String);
         assert_async!(crate::pty::pty_record_stop, AppHandle, String);
         assert_async!(crate::editor::editor_open, String, String, Option<u32>, Option<String>);
+        assert_async!(crate::notes::vault_open, String, Option<String>);
+        assert_async!(crate::notes::vault_create, String, String);
+        assert_async!(crate::notes::vault_activate, String);
+        assert_async!(crate::notes::vault_forget, String);
     }
 }
