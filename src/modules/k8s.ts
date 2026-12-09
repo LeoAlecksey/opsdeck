@@ -1224,7 +1224,7 @@ export function mountK8s(root: HTMLElement) {
     if (v.trim() !== String(targets.length)) return toast(t("Число не совпало — ничего не удалено"), "err");
     try {
       const r = await invoke<{ deleted: number; failed: string[] }>("k8s_cleanup_pods", { ctx: ref(), namespace: currentNs() || null });
-      if (r.failed.length) toast(`${t("Очищено")}: ${r.deleted}, ${t("с ошибкой")}: ${r.failed.length} — ${r.failed[0]}`, "err");
+      if (r.failed.length) toast(`${t("Очищено")}: ${r.deleted}, ${t("с ошибкой")}: ${r.failed.length} — ${r.failed[0]}. ${t("Повторите очистку — оставшиеся поды можно удалить ещё раз.")}`, "err");
       else toast(`${t("Очищено")}: ${r.deleted}`);
     } catch (e) {
       toast(String(e), "err");

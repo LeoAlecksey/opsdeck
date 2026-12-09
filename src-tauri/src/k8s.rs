@@ -897,14 +897,13 @@ pub async fn k8s_cleanup_pods(
     namespace: Option<String>,
 ) -> Result<PodsCleanup, String> {
     ensure_writable(&ctx)?;
-    let c = client(&state, &ctx).await?;
-    let api = api(c, "pods", namespace.as_deref())?;
-    let list = match api.list(&ListParams::default()).await {
+    let list = match with_api(&state, &ctx, "list pods for cleanup", "pods", namespace.as_deref(), |a| {
+        async move { a.list(&ListParams::default()).await }
+    })
+    .await
+    {
         Ok(list) => list,
-        Err(e) => {
-            forget(&state, &ctx).await;
-            return Err(describe(&e));
-        }
+        Err(e) => return Err(describe(&e)),
     };
     let mut out = PodsCleanup { deleted: 0, failed: Vec::new() };
     for pod in list.items {
@@ -914,15 +913,25 @@ pub async fn k8s_cleanup_pods(
         if !cleanup_pod(deleted_ago, pod.metadata.deletion_grace_period_seconds) {
             continue;
         }
-        let full = match pod.metadata.namespace.as_deref() {
-            Some(ns) if !ns.is_empty() => format!("{ns}/{name}"),
-            _ => name.clone(),
+        let Some(ns) = pod.metadata.namespace.clone().filter(|n| !n.is_empty()) else {
+            out.failed.push(format!("{name}: namespace неизвестен"));
+            continue;
         };
+        let full = format!("{ns}/{name}");
         let dp = DeleteParams { grace_period_seconds: Some(0), ..DeleteParams::default() };
-        match api.delete(&name, &dp).await {
+        // the same retry-on-a-fresh-connection as a single delete: one reset must not leave a pod behind
+        let what = format!("delete pod {full} (force)");
+        let r = with_api(&state, &ctx, &what, "pods", Some(&ns), |a| {
+            let (name, dp) = (name.clone(), dp.clone());
+            async move { a.delete(&name, &dp).await }
+        })
+        .await;
+        match r {
             Ok(_) => out.deleted += 1,
             // the pod was already gone: the goal is reached
             Err(kube::Error::Api(s)) if s.code == 404 => out.deleted += 1,
+            // both attempts lost the connection: the pod may still be there, a second click is safe
+            Err(e) if is_transport(&e) => out.failed.push(format!("{full}: соединение с API прервалось — повторите очистку")),
             Err(e) => out.failed.push(format!("{full}: {}", describe(&e))),
         }
     }
