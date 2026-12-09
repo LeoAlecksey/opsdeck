@@ -868,27 +868,21 @@ pub async fn k8s_delete(
     }
 }
 
-/// A pod the bulk cleanup removes: a finished one normally, one already stuck in Terminating
-/// forcibly. `Some(force)` means the pod is a cleanup target.
-fn cleanup_pod(ending: bool, phase: &str) -> Option<bool> {
-    if ending {
-        Some(true)
-    } else if phase == "Succeeded" || phase == "Failed" {
-        Some(false)
-    } else {
-        None
-    }
+/// A pod the bulk cleanup removes: only one that has already finished. A pod still being deleted,
+/// or one that is running or pending, is left alone — cleanup must never kill live workloads.
+fn cleanup_pod(ending: bool, phase: &str) -> bool {
+    !ending && (phase == "Succeeded" || phase == "Failed")
 }
 
 #[derive(Serialize)]
 pub struct PodsCleanup {
     pub deleted: usize,
-    pub forced: usize,
     pub failed: Vec<String>,
 }
 
-/// Remove finished pods and pods stuck in Terminating, in one namespace or in all of them.
-/// Stuck ones go with `--grace-period=0 --force`: their node will never confirm the stop.
+/// Remove finished pods (Succeeded/Failed) in one namespace or in all of them. Pods that are still
+/// running, pending or shutting down are not touched: force-deleting a live pod is a separate,
+/// deliberate action on a single pod.
 #[tauri::command]
 pub async fn k8s_cleanup_pods(
     state: State<'_, K8sState>,
@@ -905,23 +899,19 @@ pub async fn k8s_cleanup_pods(
             return Err(describe(&e));
         }
     };
-    let mut out = PodsCleanup { deleted: 0, forced: 0, failed: Vec::new() };
+    let mut out = PodsCleanup { deleted: 0, failed: Vec::new() };
     for pod in list.items {
         let Some(name) = pod.metadata.name.clone().filter(|n| !n.is_empty()) else { continue };
         let phase = pod.data.pointer("/status/phase").and_then(Value::as_str).unwrap_or_default();
-        let Some(force) = cleanup_pod(pod.metadata.deletion_timestamp.is_some(), phase) else { continue };
+        if !cleanup_pod(pod.metadata.deletion_timestamp.is_some(), phase) {
+            continue;
+        }
         let full = match pod.metadata.namespace.as_deref() {
             Some(ns) if !ns.is_empty() => format!("{ns}/{name}"),
             _ => name.clone(),
         };
-        let dp = if force { DeleteParams { grace_period_seconds: Some(0), ..DeleteParams::default() } } else { DeleteParams::default() };
-        match api.delete(&name, &dp).await {
-            Ok(_) => {
-                out.deleted += 1;
-                if force {
-                    out.forced += 1;
-                }
-            }
+        match api.delete(&name, &DeleteParams::default()).await {
+            Ok(_) => out.deleted += 1,
             // the pod was already gone: the goal is reached
             Err(kube::Error::Api(s)) if s.code == 404 => out.deleted += 1,
             Err(e) => out.failed.push(format!("{full}: {}", describe(&e))),
@@ -1771,14 +1761,15 @@ contexts:
     }
 
     #[test]
-    fn cleanup_targets_finished_and_terminating_pods() {
-        assert_eq!(cleanup_pod(false, "Succeeded"), Some(false));
-        assert_eq!(cleanup_pod(false, "Failed"), Some(false));
-        // a pod that is already being deleted is stuck: its node will not confirm the stop
-        assert_eq!(cleanup_pod(true, "Running"), Some(true));
-        assert_eq!(cleanup_pod(true, "Succeeded"), Some(true), "force wins over the phase");
-        assert_eq!(cleanup_pod(false, "Running"), None);
-        assert_eq!(cleanup_pod(false, "Pending"), None);
-        assert_eq!(cleanup_pod(false, ""), None);
+    fn cleanup_targets_only_finished_pods() {
+        assert!(cleanup_pod(false, "Succeeded"));
+        assert!(cleanup_pod(false, "Failed"));
+        assert!(!cleanup_pod(false, "Running"));
+        assert!(!cleanup_pod(false, "Pending"));
+        assert!(!cleanup_pod(false, "Unknown"));
+        assert!(!cleanup_pod(false, ""));
+        // already being deleted: leave it alone rather than send a second delete
+        assert!(!cleanup_pod(true, "Succeeded"));
+        assert!(!cleanup_pod(true, "Failed"));
     }
 }

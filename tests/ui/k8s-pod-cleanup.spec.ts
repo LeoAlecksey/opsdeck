@@ -31,40 +31,64 @@ const pod = (name: string, phase: string, ns = "shop", deletionTimestamp?: strin
   status: { phase, containerStatuses: [] },
 });
 
-test("cleanup removes finished and stuck pods after a typed count", async ({ app, page }) => {
-  await app.override("k8s_cleanup_pods", { deleted: 3, forced: 1, failed: [] });
+test("cleanup removes finished pods only, after a typed count", async ({ app, page }) => {
+  await app.override("k8s_cleanup_pods", { deleted: 2, failed: [] });
   await watchPods(page, [
     pod("done-ok", "Succeeded"),
     pod("done-failed", "Failed"),
     pod("stuck-0", "Running", "shop", "2026-12-01T10:00:00Z"),
+    pod("closing-0", "Running", "shop", new Date().toISOString()),
     pod("api-1", "Running"),
+    pod("pending-0", "Pending"),
   ]);
   await openPods(app, page);
-  await expect(rows(page)).toHaveCount(4);
+  await expect(rows(page)).toHaveCount(6);
 
   const clean = page.locator("[data-act=clean-pods]");
   await expect(clean).toBeVisible();
   await clean.click();
   const dlg = page.locator("dialog.ask");
   await expect(dlg).toContainText("завершённых 2");
-  await expect(dlg).toContainText("зависших в Terminating 1");
+  // live, pending and shutting-down pods are not part of the cleanup
+  await expect(dlg).not.toContainText("зависших");
+  await expect(dlg).not.toContainText("принудительно");
+  await expect(dlg).toContainText("работающие, ожидающие и зависшие не затрагиваются");
 
   // a wrong count changes nothing
-  await dlg.locator("input").fill("2");
+  await dlg.locator("input").fill("3");
   await dlg.locator("button[value=ok]").click();
   expect(await app.calls("k8s_cleanup_pods")).toHaveLength(0);
   await expect(page.locator(".toast")).toContainText("Число не совпало");
 
   await clean.click();
-  await page.locator("dialog.ask input").fill("3");
+  await page.locator("dialog.ask input").fill("2");
   await page.locator("dialog.ask button[value=ok]").click();
   const call = await app.called("k8s_cleanup_pods");
   expect(call.args).toMatchObject({ namespace: "shop", ctx: { context: "prod-eu" } });
-  await expect(page.locator(".toast.ok")).toContainText("Очищено: 3, принудительно: 1");
+  await expect(page.locator(".toast.ok")).toContainText("Очищено: 2");
 
   // the button belongs to Pods only
   await page.locator(".kind-list button", { hasText: "Deployments" }).click();
   await expect(clean).toBeHidden();
+});
+
+test("a pod that is still shutting down is not deleted again, and force warns", async ({ app, page }) => {
+  await watchPods(page, [pod("closing-0", "Running", "shop", new Date().toISOString())]);
+  await openPods(app, page);
+  await rows(page).filter({ hasText: "closing-0" }).click();
+
+  await page.locator(".drawer-actions button", { hasText: /^Удалить$/ }).click();
+  await expect(page.locator(".toast.ok")).toContainText("уже завершается штатно");
+  expect(await app.calls("k8s_delete")).toHaveLength(0);
+
+  await page.locator(".drawer-actions button", { hasText: "Удалить принудительно" }).click();
+  const dlg = page.locator("dialog.ask");
+  await expect(dlg).toContainText("ещё завершается штатно");
+  await expect(dlg).toContainText("оборвёт плавную остановку");
+  await dlg.locator("input").fill("closing-0");
+  await dlg.locator("button[value=ok]").click();
+  const del = await app.called("k8s_delete");
+  expect(del.args).toMatchObject({ kind: "pods", name: "closing-0", namespace: "shop", force: true });
 });
 
 test("any pod can be force-deleted from its details", async ({ app, page }) => {
