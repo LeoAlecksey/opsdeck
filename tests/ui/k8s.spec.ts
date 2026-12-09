@@ -167,13 +167,13 @@ test.describe("kubernetes", () => {
     await ctxItem(page, "stage").click();
     await expect(rows(page)).toHaveCount(10);
     await rows(page).filter({ hasText: "redis-0" }).click();
-    await page.locator(".drawer-actions button", { hasText: "Удалить" }).click();
+    await page.locator(".drawer-actions button", { hasText: /^Удалить$/ }).click();
     const dlg = page.locator("dialog.ask");
     await dlg.locator("input").fill("wrong-name");
     await dlg.locator("button[value=ok]").click();
     await expect(page.locator(".toast")).toContainText("Имя не совпало");
     expect(await app.calls("k8s_delete")).toHaveLength(0);
-    await page.locator(".drawer-actions button", { hasText: "Удалить" }).click();
+    await page.locator(".drawer-actions button", { hasText: /^Удалить$/ }).click();
     await dlg.locator("input").fill("redis-0");
     await dlg.locator("button[value=ok]").click();
     const del = await app.called("k8s_delete");

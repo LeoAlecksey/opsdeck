@@ -32,7 +32,7 @@ const ts = (s?: string) => (s ? Date.parse(s) : 0);
 const name: Col = { h: "Имя", v: (o) => o.metadata.name };
 const ns: Col = { h: "Namespace", v: (o) => o.metadata.namespace ?? "" };
 const ageCol: Col = { h: "Возраст", v: (o) => age(o.metadata.creationTimestamp), sort: (o) => ts(o.metadata.creationTimestamp), first: "desc" };
-const keys = (o: Obj) => Object.keys(o.data ?? {}).length + Object.keys(o.binaryData ?? {}).length;
+const keys = (o: Obj) => (Array.isArray(o.dataKeys) ? o.dataKeys.length : Object.keys(o.data ?? {}).length + Object.keys(o.binaryData ?? {}).length);
 
 function podStatus(p: Obj): string {
   if (p.metadata.deletionTimestamp) return "Terminating";
@@ -365,10 +365,14 @@ export function mountK8s(root: HTMLElement) {
         <select class="ns-select" title="Namespace"></select>
         <input class="filter" placeholder="фильтр…" spellcheck="false" />
         <input class="lfilter" placeholder="метки: app=api, env in (prod)" spellcheck="false" title="Фильтр по меткам, как kubectl -l: app=api · tier!=db · env in (prod,stage) · env notin (dev) · canary (есть ключ) · !canary (нет ключа); условия через запятую" />
+        <input class="nfilter" placeholder="метки ноды: pool=workers" spellcheck="false" title="Фильтр по меткам ноды для Pods и Nodes" hidden />
         <span class="spacer"></span>
         <span class="count muted"></span>
+        <button class="ghost prev-rows" hidden>←</button>
+        <button class="ghost next-rows" hidden>→</button>
         <label class="muted auto" title="Живое обновление (watch): изменения в кластере появляются сразу"><input type="checkbox" class="auto-cb" checked /> live</label>
         <button class="ghost" data-act="create-yaml" title="Создать ресурсы из YAML в этом кластере">+ YAML</button>
+        <button class="ghost" data-act="clean-pods" title="Принудительно удалить поды, зависшие в Terminating; завершённые и работающие не затрагиваются" hidden>${icon("trash", 14)} Очистить</button>
         <button class="icon" data-act="refresh" title="Обновить">${icon("refresh", 16)}</button>
         <button data-act="shell" title="Терминал с KUBECONFIG этого контекста (kubectl, helm, k9s)">${icon("k8s", 16)} Терминал</button>
         ${helpBtn("k8s")}
@@ -439,6 +443,7 @@ export function mountK8s(root: HTMLElement) {
   const $ = <T extends HTMLElement = HTMLElement>(s: string) => root.querySelector<T>(s)!;
   const ctxList = $(".ctx-list"), kindList = $(".kind-list"), nsSel = $<HTMLSelectElement>(".ns-select"), nsTabsEl = $(".ns-tabs");
   const lfilterIn = $<HTMLInputElement>(".lfilter");
+  const nfilterIn = $<HTMLInputElement>(".nfilter");
   const histBar = $(".hist-bar");
   const diagBar = $(".diag-bar"), diagSys = $<HTMLInputElement>(".diag-sys");
   const pickBar = $(".pick-bar");
@@ -453,6 +458,12 @@ export function mountK8s(root: HTMLElement) {
     tbody.closest(".table-wrap")?.classList.toggle("stale", on);
   }
   const drawer = $(".drawer"), drawerBody = $(".drawer-body"), countEl = $(".count"), autoCb = $<HTMLInputElement>(".auto-cb");
+  const prevRows = $<HTMLButtonElement>(".prev-rows"), nextRows = $<HTMLButtonElement>(".next-rows");
+  const PAGE_SIZE = 200;
+  let rowOffset = 0;
+  const resetRowLimit = () => { rowOffset = 0; };
+  prevRows.onclick = () => { rowOffset = Math.max(0, rowOffset - PAGE_SIZE); render(); };
+  nextRows.onclick = () => { rowOffset += PAGE_SIZE; render(); };
 
   let contexts: CtxInfo[] = [];
   let ctx: CtxInfo | null = null;
@@ -462,6 +473,18 @@ export function mountK8s(root: HTMLElement) {
   const PODS = KINDS.find((k) => k.id === "pods")!;
   let kind = KINDS.find((k) => k.id === store.get("kind")) ?? PODS;
   let items: Obj[] = [];
+  let nodeLabels = new Map<string, Record<string, string>>();
+  async function loadNodeLabels(seq: number) {
+    if (kind.id !== "pods" || !ctx || !nfilterIn.value.trim()) return;
+    try {
+      const nodes = await invoke<Obj[]>("k8s_list", { ctx: ref(), kind: "nodes", namespace: null });
+      if (seq !== loadSeq || kind.id !== "pods") return;
+      nodeLabels = new Map(nodes.map((n) => [n.metadata.name, n.metadata.labels ?? {}]));
+      render();
+    } catch {
+      // Listing pods may be allowed even when listing nodes is forbidden.
+    }
+  }
   let sortCol = 0, sortDir = 1;
   let selected: string | null = null; // "ns/name"
   let loadSeq = 0;
@@ -535,6 +558,7 @@ export function mountK8s(root: HTMLElement) {
     root.classList.toggle("readonly", ro);
     $("[data-act=shell]").toggleAttribute("disabled", ro);
     $("[data-act=create-yaml]").toggleAttribute("disabled", ro || !ctx);
+    $("[data-act=clean-pods]").toggleAttribute("disabled", ro);
     $("[data-act=shell]").title = ro ? "В режиме только чтения терминал с kubectl отключён" : "Терминал с KUBECONFIG этого контекста (kubectl, helm, k9s)";
   }
 
@@ -613,6 +637,9 @@ export function mountK8s(root: HTMLElement) {
   }
 
   async function selectContext(c: CtxInfo) {
+    resetRowLimit();
+    stopWatch();
+    const seq = ++loadSeq;
     ctx = c;
     store.set("ctx", `${c.file}|${c.context}`);
     ctxList.querySelectorAll<HTMLElement>(".ctx-item").forEach((b) => b.classList.toggle("active", b.dataset.key === ctxKey(c)));
@@ -623,27 +650,31 @@ export function mountK8s(root: HTMLElement) {
     items = [];
     root.classList.add("loading");
     render();
-    await Promise.all([loadNamespaces(), loadCrds()]);
+    const crds = loadCrds(c);
+    await loadNamespaces(c);
+    if (kind.crd) await crds;
+    if (seq !== loadSeq || !ctx || ctxKey(ctx) !== ctxKey(c)) return;
     usage.clear();
     startWatch();
     loadMetrics();
   }
 
-  async function loadNamespaces() {
-    const saved = store.get(`ns:${ctx!.file}|${ctx!.context}`);
+  async function loadNamespaces(c: CtxInfo) {
+    const saved = store.get(`ns:${c.file}|${c.context}`);
     let names: string[] = [];
     try {
-      names = (await invoke<Obj[]>("k8s_list", { ctx: ref(), kind: "namespaces", namespace: null })).map((n) => n.metadata.name).sort();
+      names = (await invoke<Obj[]>("k8s_list", { ctx: { file: c.file, context: c.context }, kind: "namespaces", namespace: null })).map((n) => n.metadata.name).sort();
     } catch {
       // no RBAC for listing namespaces: offer the context default and manual entry
-      names = [ctx!.namespace];
+      names = [c.namespace];
     }
+    if (!ctx || ctxKey(ctx) !== ctxKey(c)) return;
     nsSel.innerHTML = "";
     nsSel.add(new Option("Все namespaces", ""));
     for (const n of names) nsSel.add(new Option(n, n));
     if (saved && !names.includes(saved) && saved !== "") nsSel.add(new Option(saved, saved));
     nsSel.add(new Option("Другой…", "__other"));
-    nsSel.value = saved ?? (names.length > 1 ? "" : ctx!.namespace);
+    nsSel.value = saved ?? (names.length > 1 ? "" : c.namespace);
     loadNsTabs();
     pinNs(nsSel.value);
   }
@@ -675,6 +706,7 @@ export function mountK8s(root: HTMLElement) {
   }
 
   function applyNs() {
+    resetRowLimit();
     store.set(`ns:${ctx!.file}|${ctx!.context}`, nsSel.value);
     pinNs(nsSel.value);
     drawNsTabs();
@@ -709,8 +741,9 @@ export function mountK8s(root: HTMLElement) {
 
   // ----- kinds -----
 
-  async function loadCrds() {
-    const list = await invoke<CrdInfo[]>("k8s_crds", { ctx: ref() }).catch(() => [] as CrdInfo[]);
+  async function loadCrds(c: CtxInfo) {
+    const list = await invoke<CrdInfo[]>("k8s_crds", { ctx: { file: c.file, context: c.context } }).catch(() => [] as CrdInfo[]);
+    if (!ctx || ctxKey(ctx) !== ctxKey(c)) return;
     // Argo Applications already have a hand-made table
     crdKinds = list.filter((c) => !(c.group === "argoproj.io" && c.kind === "Application")).map(crdKind);
     const saved = store.get("kind");
@@ -721,6 +754,7 @@ export function mountK8s(root: HTMLElement) {
   }
 
   function selectKind(k: KindDef) {
+    resetRowLimit();
     kind = k;
     store.set("kind", k.id);
     sortCol = 0; sortDir = 1;
@@ -815,6 +849,8 @@ export function mountK8s(root: HTMLElement) {
     if (!ctx) return;
     if (kind.source || !autoCb.checked) return refresh();
     const id = `w${++loadSeq}`;
+    nodeLabels = new Map();
+    void loadNodeLabels(loadSeq);
     watchId = id;
     root.classList.add("loading");
     const un = await listen<WatchMsg>(`k8s-watch-${id}`, (e) => {
@@ -865,6 +901,8 @@ export function mountK8s(root: HTMLElement) {
     if (!ctx || loading) return;
     loading = true;
     const seq = ++loadSeq;
+    nodeLabels = new Map();
+    void loadNodeLabels(seq);
     root.classList.add("loading");
     try {
       const list = kind.source === "helm"
@@ -1058,8 +1096,12 @@ export function mountK8s(root: HTMLElement) {
   }
 
   function render() {
+    nfilterIn.hidden = kind.id !== "pods" && kind.id !== "nodes";
     histBar.hidden = kind.source !== "history";
     diagBar.hidden = kind.source !== "issues" && kind.source !== "checks";
+    const cleanPodsBtn = $("[data-act=clean-pods]");
+    cleanPodsBtn.hidden = kind.id !== "pods" || !ctx;
+    cleanPodsBtn.toggleAttribute("disabled", isReadonly());
     const cols = columns();
     if (sortCol >= cols.length) sortCol = 0;
     // deleting, logs and shell make sense for real objects only, not for diagnostics, Helm or recorded events
@@ -1069,12 +1111,14 @@ export function mountK8s(root: HTMLElement) {
     if (items.length === 0 && root.classList.contains("loading")) {
       tbody.innerHTML = skeletonRows(cols);
       countEl.textContent = "";
+      prevRows.hidden = nextRows.hidden = true;
       openPending();
       syncDetails();
       return;
     }
     const q = filterIn.value.trim().toLowerCase();
     let sel: Term[] = [];
+    let nodeSel: Term[] = [];
     try {
       sel = parseSelector(lfilterIn.value);
       lfilterIn.classList.remove("bad");
@@ -1084,30 +1128,46 @@ export function mountK8s(root: HTMLElement) {
       lfilterIn.setAttribute("aria-invalid", "true");
       lfilterIn.dataset.err = (e as Error).message;
     }
+    try {
+      nodeSel = parseSelector(nfilterIn.value);
+      nfilterIn.classList.remove("bad");
+      nfilterIn.removeAttribute("aria-invalid");
+    } catch (e) {
+      nfilterIn.classList.add("bad");
+      nfilterIn.setAttribute("aria-invalid", "true");
+      nfilterIn.dataset.err = (e as Error).message;
+    }
     const rows = items.filter((o) => !sel.length || matches(sel, o.metadata?.labels))
-      .map((o) => ({ o, cells: cols.map((c) => String(c.v(o))) }))
-      .filter((r) => !q || r.cells.join(" ").toLowerCase().includes(q));
+      .filter((o) => !nodeSel.length || kind.id !== "pods" && kind.id !== "nodes"
+        || kind.id === "nodes" && matches(nodeSel, o.metadata?.labels)
+        || kind.id === "pods" && !!nodeLabels.get(o.spec?.nodeName) && matches(nodeSel, nodeLabels.get(o.spec.nodeName)))
+      .filter((o) => !q || cols.some((c) => String(c.v(o)).toLowerCase().includes(q)));
     const sc = cols[sortCol];
     const sv = (o: Obj) => (sc.sort ?? sc.v)(o);
     rows.sort((a, b) => {
-      const x = sv(a.o), y = sv(b.o);
+      const x = sv(a), y = sv(b);
       return (typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y), undefined, { numeric: true })) * sortDir;
     });
-    tbody.innerHTML = rows.map(({ o, cells }) => {
+    if (rowOffset >= rows.length) rowOffset = Math.max(0, Math.ceil(rows.length / PAGE_SIZE) - 1) * PAGE_SIZE;
+    const visibleRows = rows.slice(rowOffset, rowOffset + PAGE_SIZE).map((o) => ({ o, cells: cols.map((c) => String(c.v(o))) }));
+    tbody.innerHTML = visibleRows.map(({ o, cells }) => {
       const k = keyOf(o);
       const tick = pickable ? `<td class="pick"><input type="checkbox" class="pick-one" ${picked.has(k) ? "checked" : ""} /></td>` : "";
       return `<tr data-key="${esc(k)}" class="${k === selected ? "sel" : ""} ${picked.has(k) ? "picked" : ""}">${tick}${
         cells.map((v, i) => `<td class="${cols[i].cls?.(o) ?? ""}">${cols[i].html ? cols[i].html!(o) : esc(v)}</td>`).join("")}${pickable ? `<td class="row-acts">${rowActs(o)}</td>` : ""}</tr>`;
     }).join("");
     // ticks only apply to what is on screen: a filtered-out row keeps its tick but is not shown
-    const shownKeys = new Set(rows.map((r) => keyOf(r.o)));
     if (cursor) tbody.querySelector(`tr[data-key="${CSS.escape(cursor)}"]`)?.classList.add("cur");
     const all = tbody.closest("table")!.querySelector<HTMLInputElement>(".pick-all");
-    if (all) all.checked = rows.length > 0 && rows.every((r) => picked.has(keyOf(r.o)));
-    for (const k of [...picked]) if (!items.some((o) => keyOf(o) === k)) picked.delete(k);
-    void shownKeys;
+    if (all) all.checked = visibleRows.length > 0 && visibleRows.every((r) => picked.has(keyOf(r.o)));
+    if (picked.size) {
+      const existing = new Set(items.map(keyOf));
+      for (const k of picked) if (!existing.has(k)) picked.delete(k);
+    }
     syncPickBar();
-    countEl.textContent = ctx ? `${rows.length}${rows.length !== items.length ? ` из ${items.length}` : ""}` : "";
+    countEl.textContent = ctx ? `${rows.length > PAGE_SIZE ? `${rowOffset + 1}–${rowOffset + visibleRows.length} из ` : ""}${rows.length}${rows.length !== items.length ? ` (всего ${items.length})` : ""}` : "";
+    prevRows.hidden = rowOffset === 0;
+    nextRows.hidden = rowOffset + PAGE_SIZE >= rows.length;
     openPending();
     syncDetails();
   }
@@ -1132,6 +1192,44 @@ export function mountK8s(root: HTMLElement) {
   function syncPickBar() {
     pickBar.hidden = picked.size === 0;
     pickBar.querySelector(".pick-n")!.textContent = `${t("Выбрано")}: ${picked.size}`;
+  }
+
+  /** Still inside its grace window: the pod may be shutting down normally, so forcing it is unsafe. */
+  const STUCK_BUFFER_SECS = 60;
+  const terminatingFor = (o: Obj): { secs: number; grace: number } | null => {
+    const since = Date.parse(o.metadata.deletionTimestamp ?? "");
+    if (Number.isNaN(since)) return null;
+    const grace = Number(o.metadata.deletionGracePeriodSeconds);
+    return { secs: Math.max(0, Math.round((Date.now() - since) / 1000)), grace: Number.isFinite(grace) && grace >= 0 ? grace : 30 };
+  };
+
+  /** Only a pod stuck in Terminating is a cleanup target: finished, failed, live and normally shutting-down pods are untouched. */
+  const cleanTarget = (o: Obj) => {
+    const term = terminatingFor(o);
+    return !!term && term.secs >= term.grace + STUCK_BUFFER_SECS;
+  };
+
+  /** Force-removes pods stuck in Terminating; a typed count guards the bulk delete. */
+  async function cleanupPods() {
+    if (!ctx || kind.id !== "pods" || isReadonly()) return;
+    const targets = items.filter(cleanTarget);
+    if (!targets.length) return toast(t("Зависших в Terminating подов нет"));
+    const scope = currentNs() ? `${t("в namespace")} ${currentNs()}` : t("во всех namespace");
+    const v = await ask(t("Очистка подов"),
+      `${scope} ${t("в контексте")} ${ctx.context}: ${t("зависших в Terminating")} ${targets.length}. ` +
+      t("Удалятся только зависшие поды — принудительно, как kubectl delete --grace-period=0 --force. Завершённые, работающие и ожидающие не затрагиваются.") +
+      ` ${t("Для подтверждения введите количество.")}`,
+      { input: "", placeholder: String(targets.length), ok: t("Очистить"), danger: true });
+    if (v === null) return;
+    if (v.trim() !== String(targets.length)) return toast(t("Число не совпало — ничего не удалено"), "err");
+    try {
+      const r = await invoke<{ deleted: number; failed: string[] }>("k8s_cleanup_pods", { ctx: ref(), namespace: currentNs() || null });
+      if (r.failed.length) toast(`${t("Очищено")}: ${r.deleted}, ${t("с ошибкой")}: ${r.failed.length} — ${r.failed[0]}. ${t("Повторите очистку — оставшиеся поды можно удалить ещё раз.")}`, "err");
+      else toast(`${t("Очищено")}: ${r.deleted}`);
+    } catch (e) {
+      toast(String(e), "err");
+    }
+    refresh();
   }
 
   /** Deletes everything ticked, one by one, and says what did not go through (#71). */
@@ -1179,6 +1277,7 @@ export function mountK8s(root: HTMLElement) {
     const i = Number(th.dataset.i);
     sortDir = i === sortCol ? -sortDir : (columns()[i]?.first === "desc" ? -1 : 1);
     sortCol = i;
+    resetRowLimit();
     render();
   };
   tbody.onclick = (e) => {
@@ -1281,9 +1380,11 @@ export function mountK8s(root: HTMLElement) {
     }
   });
 
-  filterIn.oninput = render;
-  lfilterIn.oninput = render;
+  filterIn.oninput = () => { resetRowLimit(); render(); };
+  lfilterIn.oninput = () => { resetRowLimit(); render(); };
+  nfilterIn.oninput = () => { resetRowLimit(); if (kind.id === "pods" && nfilterIn.value.trim() && !nodeLabels.size) void loadNodeLabels(loadSeq); render(); };
   lfilterIn.onblur = () => { if (lfilterIn.classList.contains("bad")) toast(t(lfilterIn.dataset.err ?? ""), "err"); };
+  nfilterIn.onblur = () => { if (nfilterIn.classList.contains("bad")) toast(t(nfilterIn.dataset.err ?? ""), "err"); };
 
   // ----- drawer -----
 
@@ -1398,6 +1499,7 @@ export function mountK8s(root: HTMLElement) {
     if (!ro) {
       if (["deployments", "statefulsets", "replicasets"].includes(kind.id)) act("Scale", () => scale(o));
       if (["deployments", "statefulsets", "daemonsets"].includes(kind.id)) act("Restart", () => restart(o));
+      if (kind.id === "pods") act("Удалить принудительно", () => del(o, true), "ghost danger");
       act("Удалить", () => del(o), "ghost danger");
     }
   }
@@ -1444,12 +1546,37 @@ export function mountK8s(root: HTMLElement) {
   let detailsVersion = "";
   let detailsEvents: Obj[] | null = null;
   let eventsAt = 0;
+  /** In-flight reads of Secret values: the bulk list/watch carries only key names. */
+  const secretLoads = new Map<string, Promise<Record<string, string>>>();
 
-  function showDetails(o: Obj) {
+  function secretData(o: Obj): Promise<Record<string, string>> {
+    const key = keyOf(o);
+    let p = secretLoads.get(key);
+    if (!p) {
+      p = invoke<Record<string, string>>("k8s_secret_data", { ctx: ref(), namespace: o.metadata.namespace, name: o.metadata.name })
+        .finally(() => secretLoads.delete(key));
+      secretLoads.set(key, p);
+    }
+    return p;
+  }
+
+  async function showDetails(o: Obj) {
     detailsKey = keyOf(o);
     detailsVersion = "";
     detailsEvents = null;
     drawerCleanup = () => { detailsKey = null; };
+    // an explicit visit retries values that could not be read earlier
+    delete o.dataError;
+    if (kind.id === "secrets" && o.data === undefined) {
+      const key = detailsKey;
+      drawerBody.innerHTML = `<div class="details"><p class="muted pad">${esc(t("загрузка…"))}</p></div>`;
+      try {
+        o.data = await secretData(o);
+      } catch (e) {
+        o.dataError = String(e);
+      }
+      if (detailsKey !== key) return;
+    }
     renderDetails(o);
     loadEvents(o);
   }
@@ -1610,6 +1737,18 @@ export function mountK8s(root: HTMLElement) {
     if (!detailsKey || drawer.hidden) return;
     const o = items.find((x) => keyOf(x) === detailsKey);
     if (!o) return;
+    if (kind.id === "secrets" && o.data === undefined && o.dataError === undefined) {
+      // a watch update replaced the object; its values are not in the list, read them again
+      const key = detailsKey;
+      void secretData(o).then((data) => {
+        o.data = data;
+        if (detailsKey === key) renderDetails(o);
+      }).catch((e) => {
+        o.dataError = String(e);
+        if (detailsKey === key) renderDetails(o);
+      });
+      return;
+    }
     if (detailsVersion === "pinned" && o.metadata.resourceVersion === drawerBody.dataset.rv) return;
     drawerBody.dataset.rv = o.metadata.resourceVersion;
     renderDetails(o);
@@ -2021,17 +2160,35 @@ export function mountK8s(root: HTMLElement) {
       .then(() => { toast("Restart запущен"); refresh(); }, (e) => toast(String(e), "err"));
   }
 
-  async function del(o: Obj) {
+  async function del(o: Obj, force = false) {
     const full = `${o.metadata.namespace ? o.metadata.namespace + "/" : ""}${o.metadata.name}`;
-    // already being deleted and stuck (usually its node is offline): plain delete won't help
+    // already being deleted: only a stuck pod should be forced, a normal shutdown must finish
     const since = o.metadata.deletionTimestamp as string | undefined;
-    if (since && kind.id === "pods") {
-      const mins = Math.round((Date.now() - new Date(since).getTime()) / 60000);
+    if (kind.id === "pods" && (since || force)) {
+      const term = since ? terminatingFor(o) : null;
+      const stuck = !!term && term.secs >= term.grace + STUCK_BUFFER_SECS;
+      // a plain delete of a pod that is still shutting down normally changes nothing useful
+      if (!force && term && !stuck) {
+        toast(`Под ${full} уже завершается штатно (${term.secs} с из ${term.grace} с) — он исчезнет сам. Принудительно удаляйте, только если он завис.`);
+        return;
+      }
+      const mins = term ? Math.round(term.secs / 60) : 0;
       const node = o.spec?.nodeName ? `узел ${o.spec.nodeName}` : "узел";
-      const v = await ask("Под завис в Terminating",
-        `${full} удаляется уже ${mins < 120 ? `${mins} мин` : `${Math.round(mins / 60)} ч`}: ${node} не подтверждает остановку — обычно он выключен или не на связи. ` +
-        `Можно удалить принудительно (как kubectl delete --grace-period=0 --force): объект исчезнет сразу, но если узел вернётся, контейнер может ещё поработать, пока kubelet его не уберёт. ` +
-        `Для подтверждения введите имя пода.`,
+      let title: string;
+      let message: string;
+      if (term && stuck) {
+        title = "Под завис в Terminating";
+        message = `${full} удаляется уже ${mins < 120 ? `${mins} мин` : `${Math.round(mins / 60)} ч`}: ${node} не подтверждает остановку — обычно он выключен или не на связи. ` +
+          `Можно удалить принудительно (как kubectl delete --grace-period=0 --force): объект исчезнет сразу, но если узел вернётся, контейнер может ещё поработать, пока kubelet его не уберёт. ` +
+          `Для подтверждения введите имя пода.`;
+      } else if (term) {
+        title = "Под ещё завершается";
+        message = `Под ${full} ещё завершается штатно: прошло ${term.secs} с из ${term.grace} с grace-периода. Принудительное удаление (--grace-period=0 --force) оборвёт плавную остановку контейнеров. Для подтверждения введите имя пода.`;
+      } else {
+        title = "Удалить под принудительно";
+        message = `Удалить под ${full} в контексте ${ctx!.context} принудительно? Это как kubectl delete --grace-period=0 --force: объект исчезнет из кластера сразу, контейнеры не получат время на плавную остановку. Для подтверждения введите имя пода.`;
+      }
+      const v = await ask(title, message,
         { input: "", placeholder: o.metadata.name, ok: "Удалить принудительно", danger: true });
       if (v !== o.metadata.name) { if (v !== null) toast("Имя не совпало — ничего не удалено", "err"); return; }
       invoke("k8s_delete", { ctx: ref(), kind: kind.id, namespace: o.metadata.namespace ?? null, name: o.metadata.name, force: true })
@@ -2152,6 +2309,7 @@ export function mountK8s(root: HTMLElement) {
     }
   });
   $("[data-act=refresh]").onclick = () => { startWatch(); loadMetrics(); };
+  $("[data-act=clean-pods]").onclick = () => cleanupPods();
   $("[data-act=close-drawer]").onclick = closeDrawer;
   $("[data-act=shell]").onclick = () => ctx && kubectlTab(`⎈ ${ctx.context}${nsSel.value ? "/" + nsSel.value : ""}`, [], nsSel.value || undefined);
   autoCb.checked = store.get("auto") !== "0";

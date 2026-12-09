@@ -203,14 +203,14 @@ pub struct CtxInfo {
 }
 
 #[tauri::command]
-pub fn k8s_contexts() -> Vec<CtxInfo> {
-    contexts_of(sources())
+pub async fn k8s_contexts() -> Vec<CtxInfo> {
+    tauri::async_runtime::spawn_blocking(|| contexts_of(sources())).await.unwrap_or_default()
 }
 
 /// Contexts of the shared kubeconfig, for the import dialog.
 #[tauri::command]
-pub fn k8s_system_contexts() -> Vec<CtxInfo> {
-    contexts_of(system_files())
+pub async fn k8s_system_contexts() -> Vec<CtxInfo> {
+    tauri::async_runtime::spawn_blocking(|| contexts_of(system_files())).await.unwrap_or_default()
 }
 
 fn contexts_of(files: Vec<(PathBuf, &'static str)>) -> Vec<CtxInfo> {
@@ -256,31 +256,35 @@ fn write_private(path: &Path, content: &str) -> Result<(), String> {
 
 /// Import from pasted YAML or from a file path (drag & drop). Returns the number of contexts.
 #[tauri::command]
-pub fn k8s_import(name: Option<String>, yaml: Option<String>, path: Option<String>) -> Result<ImportResult, String> {
-    let (raw, default_name) = match (yaml, path) {
-        (Some(y), _) if !y.trim().is_empty() => (y, "cluster".to_string()),
-        (_, Some(p)) => {
-            let p = PathBuf::from(p);
-            let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-            (fs::read_to_string(&p).map_err(err)?, stem)
+pub async fn k8s_import(name: Option<String>, yaml: Option<String>, path: Option<String>) -> Result<ImportResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (raw, default_name) = match (yaml, path) {
+            (Some(y), _) if !y.trim().is_empty() => (y, "cluster".to_string()),
+            (_, Some(p)) => {
+                let p = PathBuf::from(p);
+                let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                (fs::read_to_string(&p).map_err(err)?, stem)
+            }
+            _ => return Err("нужен YAML или путь к файлу".into()),
+        };
+        let cfg: Value = serde_yaml_ng::from_str(&raw).map_err(|e| format!("это не YAML: {e}"))?;
+        let count = cfg["contexts"].as_array().map_or(0, Vec::len);
+        if count == 0 || cfg["clusters"].as_array().is_none_or(Vec::is_empty) {
+            return Err("в файле нет contexts/clusters — это не kubeconfig".into());
         }
-        _ => return Err("нужен YAML или путь к файлу".into()),
-    };
-    let cfg: Value = serde_yaml_ng::from_str(&raw).map_err(|e| format!("это не YAML: {e}"))?;
-    let count = cfg["contexts"].as_array().map_or(0, Vec::len);
-    if count == 0 || cfg["clusters"].as_array().is_none_or(Vec::is_empty) {
-        return Err("в файле нет contexts/clusters — это не kubeconfig".into());
-    }
-    let name = sanitize(name.as_deref().filter(|n| !n.trim().is_empty()).unwrap_or(&default_name));
-    if name.is_empty() {
-        return Err("пустое имя".into());
-    }
-    let target = imported_dir()?.join(format!("{name}.yaml"));
-    if target.exists() {
-        return Err(format!("«{name}» уже импортирован — выберите другое имя"));
-    }
-    write_private(&target, &raw)?;
-    Ok(ImportResult { count, exec: exec_commands(&cfg) })
+        let name = sanitize(name.as_deref().filter(|n| !n.trim().is_empty()).unwrap_or(&default_name));
+        if name.is_empty() {
+            return Err("пустое имя".into());
+        }
+        let target = imported_dir()?.join(format!("{name}.yaml"));
+        if target.exists() {
+            return Err(format!("«{name}» уже импортирован — выберите другое имя"));
+        }
+        write_private(&target, &raw)?;
+        Ok(ImportResult { count, exec: exec_commands(&cfg) })
+    })
+    .await
+    .map_err(err)?
 }
 
 #[derive(Serialize)]
@@ -362,16 +366,20 @@ fn delete_context_in_file(ctx: &Ctx) -> Result<String, String> {
 /// Single-context kubeconfig for kubectl/helm/k9s in a terminal tab. Relative cert paths are
 /// made absolute so the file works from its new location.
 #[tauri::command]
-pub fn k8s_shell_config(ctx: Ctx, namespace: Option<String>) -> Result<String, String> {
-    let src = PathBuf::from(&ctx.file);
-    let out = single_context(&src, &ctx.context, namespace.as_deref())?;
-    let dir = crate::store::config_dir()?.join("run");
-    fs::create_dir_all(&dir).map_err(err)?;
-    crate::store::restrict(&dir, 0o700)?;
-    let stem = src.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let path = dir.join(format!("{}.yaml", sanitize(&format!("{stem}-{}", ctx.context))));
-    write_private(&path, &serde_yaml_ng::to_string(&out).map_err(err)?)?;
-    Ok(path.to_string_lossy().into_owned())
+pub async fn k8s_shell_config(ctx: Ctx, namespace: Option<String>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let src = PathBuf::from(&ctx.file);
+        let out = single_context(&src, &ctx.context, namespace.as_deref())?;
+        let dir = crate::store::config_dir()?.join("run");
+        fs::create_dir_all(&dir).map_err(err)?;
+        crate::store::restrict(&dir, 0o700)?;
+        let stem = src.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let path = dir.join(format!("{}.yaml", sanitize(&format!("{stem}-{}", ctx.context))));
+        write_private(&path, &serde_yaml_ng::to_string(&out).map_err(err)?)?;
+        Ok(path.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(err)?
 }
 
 /// Saves text (logs of a pod or a workload) to a file the user picks. Returns the path, or None if cancelled.
@@ -397,23 +405,27 @@ pub async fn k8s_save_text(app: tauri::AppHandle, name: String, text: String) ->
 /// Copies the chosen contexts of a shared kubeconfig into OpsDeck's store, one file per context.
 /// Returns the created file names.
 #[tauri::command]
-pub fn k8s_import_contexts(file: String, contexts: Vec<String>) -> Result<Vec<String>, String> {
-    let src = PathBuf::from(&file);
-    let dir = imported_dir()?;
-    let mut created = Vec::new();
-    for name in contexts {
-        let cfg = single_context(&src, &name, None)?;
-        let base = sanitize(&name);
-        let mut target = dir.join(format!("{base}.yaml"));
-        let mut n = 2;
-        while target.exists() {
-            target = dir.join(format!("{base}-{n}.yaml"));
-            n += 1;
+pub async fn k8s_import_contexts(file: String, contexts: Vec<String>) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let src = PathBuf::from(&file);
+        let dir = imported_dir()?;
+        let mut created = Vec::new();
+        for name in contexts {
+            let cfg = single_context(&src, &name, None)?;
+            let base = sanitize(&name);
+            let mut target = dir.join(format!("{base}.yaml"));
+            let mut n = 2;
+            while target.exists() {
+                target = dir.join(format!("{base}-{n}.yaml"));
+                n += 1;
+            }
+            write_private(&target, &serde_yaml_ng::to_string(&cfg).map_err(err)?)?;
+            created.push(target.file_name().unwrap_or_default().to_string_lossy().into_owned());
         }
-        write_private(&target, &serde_yaml_ng::to_string(&cfg).map_err(err)?)?;
-        created.push(target.file_name().unwrap_or_default().to_string_lossy().into_owned());
-    }
-    Ok(created)
+        Ok(created)
+    })
+    .await
+    .map_err(err)?
 }
 
 /// A standalone kubeconfig with one context and the cluster/user it references.
@@ -474,8 +486,10 @@ pub fn k8s_prefs_get() -> K8sPrefs {
 }
 
 #[tauri::command]
-pub fn k8s_prefs_set(prefs: K8sPrefs) -> Result<(), String> {
-    crate::store::save_json(PREFS_FILE, &prefs)
+pub async fn k8s_prefs_set(prefs: K8sPrefs) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || crate::store::save_json(PREFS_FILE, &prefs))
+        .await
+        .map_err(err)?
 }
 
 fn ensure_writable(ctx: &Ctx) -> Result<(), String> {
@@ -647,6 +661,24 @@ fn clean(mut v: Value) -> Value {
     v
 }
 
+/// A list or watch response: server bookkeeping is dropped, and a Secret keeps only its key names.
+/// Bulk payloads must not hand cluster secrets to the webview — values are read one object at a
+/// time, when the user opens it (`k8s_secret_data`).
+fn clean_list(kind: &str, v: Value) -> Value {
+    let mut v = clean(v);
+    if kind == "secrets" {
+        if let Some(obj) = v.as_object_mut() {
+            if let Some(Value::Object(data)) = obj.remove("data") {
+                let mut keys: Vec<String> = data.into_iter().map(|(k, _)| k).collect();
+                keys.sort_unstable();
+                obj.insert("dataKeys".into(), Value::Array(keys.into_iter().map(Value::String).collect()));
+            }
+            obj.remove("stringData");
+        }
+    }
+    v
+}
+
 #[tauri::command]
 pub async fn k8s_list(
     state: State<'_, K8sState>,
@@ -659,7 +691,7 @@ pub async fn k8s_list(
     })
     .await;
     match res {
-        Ok(list) => Ok(list.items.into_iter().filter_map(|o| serde_json::to_value(o).ok()).map(clean).collect()),
+        Ok(list) => Ok(list.items.into_iter().filter_map(|o| serde_json::to_value(o).ok()).map(|v| clean_list(&kind, v)).collect()),
         Err(e) => {
             forget(&state, &ctx).await; // e.g. an expired exec/oidc token
             Err(describe(&e))
@@ -698,6 +730,25 @@ pub async fn k8s_get_yaml(
     .await
     .map_err(|e| describe(&e))?;
     serde_yaml_ng::to_string(&clean(serde_json::to_value(obj).map_err(err)?)).map_err(err)
+}
+
+/// Values of one Secret, read when the user opens it in the details panel. Lists and watches
+/// carry only key names, so cluster secrets do not travel with every bulk response.
+#[tauri::command]
+pub async fn k8s_secret_data(
+    state: State<'_, K8sState>,
+    ctx: Ctx,
+    namespace: String,
+    name: String,
+) -> Result<Value, String> {
+    let obj = with_api(&state, &ctx, &format!("get secret/{name}"), "secrets", Some(&namespace), |a| {
+        let name = name.clone();
+        async move { a.get(&name).await }
+    })
+    .await
+    .map_err(|e| describe(&e))?;
+    let v = serde_json::to_value(obj).map_err(err)?;
+    Ok(v.get("data").cloned().unwrap_or_else(|| json!({})))
 }
 
 /// Replace exactly one Secret key, preserving other keys and rejecting stale edits.
@@ -815,6 +866,76 @@ pub async fn k8s_delete(
         Err(kube::Error::Api(s)) if s.code == 404 => Ok(()),
         Err(e) => Err(describe(&e)),
     }
+}
+
+/// Buffer on top of a pod's own grace period before it counts as stuck. The kubelet may need a
+/// moment to finish a normal shutdown; force-deleting inside that window cuts it short.
+const STUCK_BUFFER_SECS: i64 = 60;
+
+/// A pod the bulk cleanup removes: only one stuck in Terminating, past its own grace period plus
+/// the buffer. Finished, failed, running and normally shutting-down pods are left alone.
+fn cleanup_pod(deleted_ago: Option<i64>, grace_secs: Option<i64>) -> bool {
+    match deleted_ago {
+        Some(age) => age >= grace_secs.unwrap_or(30).max(0).saturating_add(STUCK_BUFFER_SECS),
+        None => false,
+    }
+}
+
+#[derive(Serialize)]
+pub struct PodsCleanup {
+    pub deleted: usize,
+    pub failed: Vec<String>,
+}
+
+/// Force-delete pods stuck in Terminating, in one namespace or in all of them. A pod still inside
+/// its grace period may be shutting down normally and is kept; finished and live pods are never
+/// touched.
+#[tauri::command]
+pub async fn k8s_cleanup_pods(
+    state: State<'_, K8sState>,
+    ctx: Ctx,
+    namespace: Option<String>,
+) -> Result<PodsCleanup, String> {
+    ensure_writable(&ctx)?;
+    let list = match with_api(&state, &ctx, "list pods for cleanup", "pods", namespace.as_deref(), |a| {
+        async move { a.list(&ListParams::default()).await }
+    })
+    .await
+    {
+        Ok(list) => list,
+        Err(e) => return Err(describe(&e)),
+    };
+    let mut out = PodsCleanup { deleted: 0, failed: Vec::new() };
+    for pod in list.items {
+        let Some(name) = pod.metadata.name.clone().filter(|n| !n.is_empty()) else { continue };
+        let deleted_ago = pod.metadata.deletion_timestamp.as_ref()
+            .map(|t| k8s_openapi::jiff::Timestamp::now().duration_since(t.0).as_secs());
+        if !cleanup_pod(deleted_ago, pod.metadata.deletion_grace_period_seconds) {
+            continue;
+        }
+        let Some(ns) = pod.metadata.namespace.clone().filter(|n| !n.is_empty()) else {
+            out.failed.push(format!("{name}: namespace неизвестен"));
+            continue;
+        };
+        let full = format!("{ns}/{name}");
+        let dp = DeleteParams { grace_period_seconds: Some(0), ..DeleteParams::default() };
+        // the same retry-on-a-fresh-connection as a single delete: one reset must not leave a pod behind
+        let what = format!("delete pod {full} (force)");
+        let r = with_api(&state, &ctx, &what, "pods", Some(&ns), |a| {
+            let (name, dp) = (name.clone(), dp.clone());
+            async move { a.delete(&name, &dp).await }
+        })
+        .await;
+        match r {
+            Ok(_) => out.deleted += 1,
+            // the pod was already gone: the goal is reached
+            Err(kube::Error::Api(s)) if s.code == 404 => out.deleted += 1,
+            // both attempts lost the connection: the pod may still be there, a second click is safe
+            Err(e) if is_transport(&e) => out.failed.push(format!("{full}: соединение с API прервалось — повторите очистку")),
+            Err(e) => out.failed.push(format!("{full}: {}", describe(&e))),
+        }
+    }
+    Ok(out)
 }
 
 #[tauri::command]
@@ -1140,7 +1261,7 @@ pub async fn k8s_watch_start(
         let mut tick = tokio::time::interval(Duration::from_millis(300));
         let mut errored = false;
         let mut listed = false; // got at least one full list
-        let to_value = |o: DynamicObject| serde_json::to_value(o).ok().map(clean);
+        let to_value = |o: DynamicObject| serde_json::to_value(o).ok().map(|v| clean_list(&kind, v));
         loop {
             tokio::select! {
                 _ = &mut stop => break,
@@ -1635,5 +1756,41 @@ contexts:
         assert_eq!(selector_string(&sel).unwrap(), "app=api,tier in (web,api),!canary");
         assert!(selector_string(&json!({})).is_none());
         assert!(selector_string(&json!({ "matchExpressions": [{ "key": "x", "operator": "Weird" }] })).is_none());
+    }
+
+    #[test]
+    fn bulk_lists_keep_secret_keys_but_not_values() {
+        let v = clean_list("secrets", json!({
+            "metadata": { "name": "tls", "namespace": "shop", "managedFields": [1] },
+            "type": "kubernetes.io/tls",
+            "data": { "tls.key": "c2VjcmV0", "tls.crt": "Y2VydA==" },
+            "stringData": { "password": "plain text" }
+        }));
+        assert!(v.get("data").is_none(), "values must not reach the UI: {v}");
+        assert!(v.get("stringData").is_none());
+        assert_eq!(v["dataKeys"], json!(["tls.crt", "tls.key"]));
+        assert!(v["metadata"].get("managedFields").is_none());
+        // ConfigMap values are not secrets and stay as they are for the details panel
+        let cm = clean_list("configmaps", json!({ "data": { "replicas": "3" } }));
+        assert_eq!(cm["data"]["replicas"], "3");
+        // opening one Secret reads it in full: the YAML path uses clean(), not clean_list()
+        let one = clean(json!({ "data": { "tls.key": "c2VjcmV0" } }));
+        assert_eq!(one["data"]["tls.key"], "c2VjcmV0");
+    }
+
+    #[test]
+    fn cleanup_targets_only_stuck_terminating_pods() {
+        // not being deleted at all: never a cleanup target
+        assert!(!cleanup_pod(None, None));
+        assert!(!cleanup_pod(None, Some(30)));
+        // still inside grace + buffer: the pod may be shutting down normally
+        assert!(!cleanup_pod(Some(0), Some(30)));
+        assert!(!cleanup_pod(Some(89), Some(30)));
+        // past grace + buffer: stuck
+        assert!(cleanup_pod(Some(90), Some(30)));
+        assert!(cleanup_pod(Some(60), Some(0)));
+        // a long grace period is respected too
+        assert!(!cleanup_pod(Some(359), Some(300)));
+        assert!(cleanup_pod(Some(360), Some(300)));
     }
 }

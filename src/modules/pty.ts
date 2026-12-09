@@ -236,7 +236,13 @@ export class PtyTerminal {
 
   /** Подписки на вывод и конец процесса — одни и те же и для новой сессии, и для принятой. */
   private async subscribe() {
-    await this.listen<string>(`pty-data-${this.id}`, (e) => this.term.write(this.outHl.feed(b64(e.payload), this.hl.output)));
+    await this.listen<string>(`pty-data-${this.id}`, (e) => {
+      const data = b64(e.payload);
+      this.term.write(this.outHl.feed(data, this.hl.output), () => {
+        // The reader pauses at a byte budget until xterm has parsed this chunk.
+        invoke("pty_ack", { id: this.id, bytes: data.length }).catch(() => {});
+      });
+    });
     await this.listen(`pty-exit-${this.id}`, () => {
       this.term.write(`\r\n\x1b[2m[${t("процесс завершён")}]\x1b[0m\r\n`);
       this.onExit?.();

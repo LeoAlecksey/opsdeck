@@ -6,17 +6,130 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     io::{Read, Write},
-    sync::Mutex,
+    sync::{mpsc, Arc, Condvar, Mutex},
+    time::Duration,
 };
 use tauri::{AppHandle, Emitter, Manager, State};
 
 struct Session {
     master: Box<dyn MasterPty + Send>,
-    writer: Box<dyn Write + Send>,
+    /// Input is queued for a per-session writer thread: writing to a pty may block, and
+    /// the UI thread must not wait for it while holding the sessions lock.
+    input: InputHandle,
     child: Box<dyn Child + Send + Sync>,
     recorder: Recorder,
+    /// How much of the reader's output the UI has consumed; also stops the reader when the session ends.
+    output: Arc<OutputFlow>,
     /// Метка окна, которое завело сессию: когда окно закрывается, его оболочки надо погасить.
     owner: String,
+}
+
+struct InputHandle {
+    tx: mpsc::Sender<String>,
+}
+
+/// Writes queued input to the pty in order, outside the sessions lock and off the UI thread.
+/// Returns the writer so a test can inspect an in-memory sink; in production the result is dropped.
+fn writer_loop<W: Write>(mut writer: W, rx: mpsc::Receiver<String>) -> W {
+    while let Ok(chunk) = rx.recv() {
+        if writer.write_all(chunk.as_bytes()).is_err() {
+            break;
+        }
+    }
+    writer
+}
+
+/// The terminal consumes output asynchronously: without a byte budget a command like `yes` would
+/// fill the webview event queue faster than xterm can draw it. The reader pauses after this many
+/// bytes until the UI acknowledges them.
+const MAX_UNACKED: usize = 1024 * 1024;
+/// A disposed tab stops acknowledging; continuing at a slow pace beats hanging the shell forever.
+/// The budget still holds, so a broken consumer cannot grow memory without bound.
+const ACK_TIMEOUT: Duration = Duration::from_secs(5);
+
+struct OutputFlow {
+    state: Mutex<FlowState>,
+    ready: Condvar,
+    limit: usize,
+    timeout: Duration,
+}
+
+struct FlowState {
+    unacked: usize,
+    closed: bool,
+}
+
+impl OutputFlow {
+    fn new(limit: usize) -> Self {
+        Self { state: Mutex::new(FlowState { unacked: 0, closed: false }), ready: Condvar::new(), limit, timeout: ACK_TIMEOUT }
+    }
+
+    #[cfg(test)]
+    fn with_timeout(limit: usize, timeout: Duration) -> Self {
+        Self { state: Mutex::new(FlowState { unacked: 0, closed: false }), ready: Condvar::new(), limit, timeout }
+    }
+
+    fn sent(&self, bytes: usize) {
+        let mut state = self.state.lock().unwrap();
+        state.unacked = state.unacked.saturating_add(bytes);
+    }
+
+    /// The UI has parsed this many bytes, so the reader may produce more.
+    fn ack(&self, bytes: usize) {
+        let mut state = self.state.lock().unwrap();
+        state.unacked = state.unacked.saturating_sub(bytes);
+        drop(state);
+        self.ready.notify_one();
+    }
+
+    /// The session is gone: unblock the reader so it can stop reading its pty.
+    fn close(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.closed = true;
+        drop(state);
+        self.ready.notify_one();
+    }
+
+    fn is_closed(&self) -> bool {
+        self.state.lock().unwrap().closed
+    }
+
+    /// Blocks the reader thread (never the UI thread) while the webview is behind. If the UI stops
+    /// acknowledging for `timeout`, drop the accounting and let the next chunk through: the tab may
+    /// already be gone, and a shell must not wait forever for an ack that will never come.
+    fn wait_budget(&self) {
+        let mut state = self.state.lock().unwrap();
+        let deadline = std::time::Instant::now() + self.timeout;
+        while state.unacked >= self.limit && !state.closed {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                state.unacked = 0;
+                break;
+            }
+            let (next, _) = self.ready.wait_timeout(state, left).unwrap();
+            state = next;
+        }
+    }
+}
+
+/// Reads the pty and hands each chunk to `on_chunk`, pausing when the consumer falls behind.
+fn pump_output<R: Read>(mut reader: R, flow: &OutputFlow, mut on_chunk: impl FnMut(&[u8])) {
+    let mut buf = [0u8; 16384];
+    loop {
+        flow.wait_budget();
+        if flow.is_closed() {
+            break;
+        }
+        match reader.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                // count before emitting: an ack may arrive while `on_chunk` is still running
+                flow.sent(n);
+                on_chunk(&buf[..n]);
+            }
+        }
+    }
+    flow.close();
 }
 
 /// Session log shared with the reader thread; `None` while not recording.
@@ -164,12 +277,18 @@ pub fn pty_spawn(app: AppHandle, window: tauri::WebviewWindow, state: State<PtyS
     let child = pair.slave.spawn_command(cmd).map_err(err)?;
     drop(pair.slave);
 
-    let mut reader = pair.master.try_clone_reader().map_err(err)?;
+    let reader = pair.master.try_clone_reader().map_err(err)?;
     let writer = pair.master.take_writer().map_err(err)?;
+    let (input_tx, input_rx) = mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        drop(writer_loop(writer, input_rx));
+    });
 
     let id = req.id.clone();
     let recorder: Recorder = Default::default();
     let rec = recorder.clone();
+    let output = Arc::new(OutputFlow::new(MAX_UNACKED));
+    let reader_output = output.clone();
     let ended = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     // the reader and the Windows exit watcher both report the end; only the first one counts
     let finish = {
@@ -187,28 +306,27 @@ pub fn pty_spawn(app: AppHandle, window: tauri::WebviewWindow, state: State<PtyS
     if cfg!(windows) {
         watch_exit(app.clone(), id.clone(), finish.clone());
     }
-    std::thread::spawn(move || {
-        let mut buf = [0u8; 16384];
-        loop {
-            match reader.read(&mut buf) {
-                Ok(0) | Err(_) => break,
-                // base64 keeps multi-byte UTF-8 sequences split across reads intact
-                Ok(n) => {
-                    let _ = app.emit(&format!("pty-data-{id}"), STANDARD.encode(&buf[..n]));
-                    if let Some(r) = rec.lock().unwrap().as_mut() {
-                        r.write(&buf[..n]);
-                    }
-                }
-            }
-        }
-        finish();
-    });
 
     state
         .sessions
         .lock()
         .unwrap()
-        .insert(req.id, Session { master: pair.master, writer, child, recorder, owner: window.label().to_string() });
+        .insert(req.id, Session { master: pair.master, input: InputHandle { tx: input_tx }, output, child, recorder, owner: window.label().to_string() });
+
+    // Start the reader only after the session is visible: the first pty-data may be acknowledged
+    // immediately, and an ack that arrives before insertion would be lost.
+    std::thread::spawn(move || {
+        let flow = reader_output;
+        pump_output(reader, &flow, |bytes| {
+            // base64 keeps multi-byte UTF-8 sequences split across reads intact
+            let _ = app.emit(&format!("pty-data-{id}"), STANDARD.encode(bytes));
+            if let Some(r) = rec.lock().unwrap().as_mut() {
+                r.write(bytes);
+            }
+        });
+        finish();
+    });
+
     Ok(launched)
 }
 
@@ -222,6 +340,9 @@ fn watch_exit(app: AppHandle, id: String, finish: impl FnOnce() + Send + 'static
         let Some(s) = sessions.get_mut(&id) else { return }; // killed from the UI
         if matches!(s.child.try_wait(), Ok(Some(_))) {
             let s = sessions.remove(&id);
+            if let Some(s) = s.as_ref() {
+                s.output.close();
+            }
             drop(sessions);
             finish();
             drop(s); // may block until ConPTY flushes: off the lock
@@ -288,9 +409,20 @@ fn shell_integration(program: &str, cmd: &mut CommandBuilder) -> Result<(), Stri
 
 #[tauri::command]
 pub fn pty_write(state: State<PtyState>, id: String, data: String) -> Result<(), String> {
-    let mut sessions = state.sessions.lock().unwrap();
-    let s = sessions.get_mut(&id).ok_or("no such pty")?;
-    s.writer.write_all(data.as_bytes()).map_err(err)
+    // The mutex covers only the lookup and the hand-off to the session's writer thread;
+    // writing to the pty itself happens there, so a busy shell cannot stall the UI thread.
+    let sessions = state.sessions.lock().unwrap();
+    let s = sessions.get(&id).ok_or("no such pty")?;
+    s.input.tx.send(data).map_err(|_| "no such pty".to_string())
+}
+
+/// The terminal has parsed `bytes` from `pty-data-<id>`; the reader may send more.
+#[tauri::command]
+pub fn pty_ack(state: State<PtyState>, id: String, bytes: usize) -> Result<(), String> {
+    let sessions = state.sessions.lock().unwrap();
+    let s = sessions.get(&id).ok_or("no such pty")?;
+    s.output.ack(bytes);
+    Ok(())
 }
 
 #[tauri::command]
@@ -307,6 +439,7 @@ pub fn pty_kill(state: State<PtyState>, id: String) -> Result<(), String> {
     let session = state.sessions.lock().unwrap().remove(&id);
     // killing waits for the shell to react to SIGHUP (~200 ms): not on the UI thread
     if let Some(mut s) = session {
+        s.output.close();
         std::thread::spawn(move || {
             let _ = s.child.kill();
             let _ = s.child.wait(); // reap: no zombie shells
@@ -329,6 +462,9 @@ pub fn pty_adopt(window: tauri::WebviewWindow, state: State<PtyState>, id: Strin
     let mut sessions = state.sessions.lock().unwrap();
     let s = sessions.get_mut(&id).ok_or("no such pty")?;
     s.owner = window.label().to_string();
+    // The previous window may have left output unacknowledged; the new one gets a fresh budget,
+    // otherwise the reader could wait for acks from a terminal that is already gone.
+    s.output.ack(usize::MAX);
     Ok(())
 }
 
@@ -341,6 +477,7 @@ pub fn kill_window(state: &PtyState, label: &str) {
         ids.iter().filter_map(|id| sessions.remove(id)).collect()
     };
     for mut s in closed {
+        s.output.close();
         std::thread::spawn(move || {
             let _ = s.child.kill();
             let _ = s.child.wait(); // reap: no zombie shells
@@ -358,30 +495,64 @@ fn records_dir() -> Result<std::path::PathBuf, String> {
 
 /// Start writing this terminal's output to a text file; returns its path.
 #[tauri::command]
-pub fn pty_record_start(state: State<PtyState>, id: String, title: String) -> Result<String, String> {
+pub async fn pty_record_start(app: AppHandle, id: String, title: String) -> Result<String, String> {
+    // Already recording? Return the path without touching the disk again.
+    if let Some(path) = {
+        let state = app.state::<PtyState>();
+        let sessions = state.sessions.lock().unwrap();
+        let s = sessions.get(&id).ok_or("no such pty")?;
+        let path = s.recorder.lock().unwrap().as_ref().map(|r| r.path.to_string_lossy().into_owned());
+        path
+    } {
+        return Ok(path);
+    }
+
+    // Creating the file and writing the header may wait for a slow disk.
+    let (path, file) = tauri::async_runtime::spawn_blocking(move || {
+        let now = chrono::Local::now();
+        let safe: String = title.chars().map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '_' }).take(40).collect();
+        let path = records_dir()?.join(format!("{}_{}.log", now.format("%Y-%m-%d_%H-%M-%S"), safe.trim_matches('_')));
+        let file = std::fs::File::create(&path).map_err(err)?;
+        crate::store::restrict(&path, 0o600)?;
+        let mut file = std::io::BufWriter::new(file);
+        let _ = writeln!(file, "# OpsDeck — запись терминала «{title}», начата {}\n", now.format("%Y-%m-%d %H:%M:%S"));
+        Ok::<_, String>((path, file))
+    })
+    .await
+    .map_err(err)??;
+
+    let state = app.state::<PtyState>();
     let sessions = state.sessions.lock().unwrap();
-    let s = sessions.get(&id).ok_or("no such pty")?;
+    let Some(s) = sessions.get(&id) else {
+        // The tab was closed while the file was being created: don't leave an empty log behind.
+        drop(sessions);
+        let _ = std::fs::remove_file(&path);
+        return Err("no such pty".into());
+    };
     let mut rec = s.recorder.lock().unwrap();
     if let Some(r) = rec.as_ref() {
-        return Ok(r.path.to_string_lossy().into_owned());
+        // Another start won the race; keep its recording and remove the file we prepared.
+        let existing = r.path.to_string_lossy().into_owned();
+        drop(rec);
+        drop(sessions);
+        let _ = std::fs::remove_file(&path);
+        return Ok(existing);
     }
-    let now = chrono::Local::now();
-    let safe: String = title.chars().map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '_' }).take(40).collect();
-    let path = records_dir()?.join(format!("{}_{}.log", now.format("%Y-%m-%d_%H-%M-%S"), safe.trim_matches('_')));
-    let file = std::fs::File::create(&path).map_err(err)?;
-    crate::store::restrict(&path, 0o600)?;
-    let mut file = std::io::BufWriter::new(file);
-    let _ = writeln!(file, "# OpsDeck — запись терминала «{title}», начата {}\n", now.format("%Y-%m-%d %H:%M:%S"));
     *rec = Some(Recording { file, path: path.clone() });
     Ok(path.to_string_lossy().into_owned())
 }
 
 /// Stop recording; returns the log path (None if it wasn't recording).
 #[tauri::command]
-pub fn pty_record_stop(state: State<PtyState>, id: String) -> Option<String> {
-    let sessions = state.sessions.lock().unwrap();
-    let r = sessions.get(&id)?.recorder.lock().unwrap().take()?;
-    Some(r.finish().to_string_lossy().into_owned())
+pub async fn pty_record_stop(app: AppHandle, id: String) -> Option<String> {
+    let recording = {
+        let state = app.state::<PtyState>();
+        let sessions = state.sessions.lock().unwrap();
+        let recording = sessions.get(&id)?.recorder.lock().unwrap().take()?;
+        recording
+    };
+    // finish flushes the file; waiting for the disk is not the UI's job
+    tauri::async_runtime::spawn_blocking(move || recording.finish().to_string_lossy().into_owned()).await.ok()
 }
 
 #[tauri::command]
@@ -478,6 +649,190 @@ fn path_commands() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// A writer whose first write blocks until the test opens the gate.
+    struct GateWriter {
+        started: mpsc::Sender<()>,
+        gate: mpsc::Receiver<()>,
+        out: Vec<u8>,
+        blocked: bool,
+    }
+
+    impl Write for GateWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if !self.blocked {
+                self.blocked = true;
+                let _ = self.started.send(());
+                let _ = self.gate.recv();
+            }
+            self.out.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    struct FailingWriter;
+
+    impl Write for FailingWriter {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "gone"))
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn writer_loop_writes_chunks_in_order() {
+        let (tx, rx) = mpsc::channel::<String>();
+        let t = std::thread::spawn(move || writer_loop(Vec::new(), rx));
+        for chunk in ["one", "two", "три"] {
+            tx.send(chunk.to_string()).unwrap();
+        }
+        drop(tx);
+        assert_eq!(String::from_utf8(t.join().unwrap()).unwrap(), "onetwoтри");
+    }
+
+    // The regression: a stalled pty must not stall whoever puts input into the queue.
+    #[test]
+    fn enqueue_does_not_wait_for_a_stalled_writer() {
+        let (tx, rx) = mpsc::channel::<String>();
+        let (started_tx, started_rx) = mpsc::channel::<()>();
+        let (gate_tx, gate_rx) = mpsc::channel::<()>();
+        let writer = GateWriter { started: started_tx, gate: gate_rx, out: Vec::new(), blocked: false };
+        let t = std::thread::spawn(move || writer_loop(writer, rx));
+
+        tx.send("first".into()).unwrap();
+        started_rx.recv_timeout(Duration::from_secs(2)).expect("the writer did not start");
+
+        // The writer is blocked in write_all now. Queueing more input must still return.
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        let tx2 = tx.clone();
+        std::thread::spawn(move || {
+            for _ in 0..10_000 {
+                tx2.send("x".repeat(64)).unwrap();
+            }
+            done_tx.send(()).unwrap();
+        });
+        done_rx.recv_timeout(Duration::from_secs(2)).expect("enqueue blocked on a stalled writer");
+
+        gate_tx.send(()).unwrap();
+        drop(tx);
+        let writer = t.join().unwrap();
+        assert!(writer.out.starts_with(b"first"));
+        assert_eq!(writer.out.len(), 5 + 10_000 * 64);
+    }
+
+    #[test]
+    fn a_failed_write_closes_the_queue() {
+        let (tx, rx) = mpsc::channel::<String>();
+        let t = std::thread::spawn(move || writer_loop(FailingWriter, rx));
+        tx.send("x".into()).unwrap();
+        t.join().unwrap();
+        assert!(tx.send("y".into()).is_err(), "the writer thread must drop its receiver");
+    }
+
+    #[test]
+    fn writer_loop_stops_when_channel_closes() {
+        let (tx, rx) = mpsc::channel::<String>();
+        let t = std::thread::spawn(move || writer_loop(Vec::new(), rx));
+        tx.send("bye".into()).unwrap();
+        drop(tx);
+        assert_eq!(t.join().unwrap(), b"bye");
+    }
+
+    #[test]
+    fn output_waits_for_acknowledgement() {
+        let flow = Arc::new(OutputFlow::with_timeout(100, Duration::from_secs(2)));
+        flow.sent(100);
+        let waiting = flow.clone();
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        let t = std::thread::spawn(move || {
+            waiting.wait_budget();
+            done_tx.send(()).unwrap();
+        });
+        assert!(done_rx.recv_timeout(Duration::from_millis(100)).is_err(), "the reader did not wait for the UI");
+        flow.ack(50);
+        done_rx.recv_timeout(Duration::from_secs(2)).expect("an ack must release the reader");
+        t.join().unwrap();
+    }
+
+    #[test]
+    fn closing_a_session_releases_a_waiting_reader() {
+        let flow = Arc::new(OutputFlow::with_timeout(100, Duration::from_secs(60)));
+        flow.sent(100);
+        let waiting = flow.clone();
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        let t = std::thread::spawn(move || {
+            waiting.wait_budget();
+            done_tx.send(()).unwrap();
+        });
+        flow.close();
+        done_rx.recv_timeout(Duration::from_secs(2)).expect("a closed session must release the reader");
+        t.join().unwrap();
+    }
+
+    #[test]
+    fn a_stalled_ui_resumes_after_the_timeout() {
+        let flow = OutputFlow::with_timeout(100, Duration::from_millis(30));
+        flow.sent(100);
+        let start = std::time::Instant::now();
+        flow.wait_budget();
+        assert!(start.elapsed() >= Duration::from_millis(20), "the reader did not wait at all");
+        flow.wait_budget(); // the accounting was dropped, so no second wait
+    }
+
+    struct ChunkReader {
+        chunk: Vec<u8>,
+        eof: Arc<std::sync::atomic::AtomicBool>,
+        reads: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl Read for ChunkReader {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.eof.load(std::sync::atomic::Ordering::SeqCst) {
+                return Ok(0);
+            }
+            self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let n = self.chunk.len().min(buf.len());
+            buf[..n].copy_from_slice(&self.chunk[..n]);
+            Ok(n)
+        }
+    }
+
+    // The reader must stop at the budget instead of draining a fast command into memory.
+    #[test]
+    fn reader_pauses_while_the_ui_is_behind() {
+        let chunk = 16;
+        let flow = Arc::new(OutputFlow::with_timeout(2 * chunk, Duration::from_secs(2)));
+        let eof = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let reader = ChunkReader { chunk: vec![b'x'; chunk], eof: eof.clone(), reads: reads.clone() };
+        let reader_flow = flow.clone();
+        let (emitted_tx, emitted_rx) = mpsc::channel::<()>();
+        let pump = std::thread::spawn(move || {
+            pump_output(reader, &reader_flow, |_| emitted_tx.send(()).unwrap());
+        });
+
+        emitted_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        emitted_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(emitted_rx.recv_timeout(Duration::from_millis(100)).is_err(), "the reader ignored the budget");
+        assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        flow.ack(chunk);
+        emitted_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(emitted_rx.recv_timeout(Duration::from_millis(100)).is_err(), "one ack must open exactly one more chunk");
+
+        eof.store(true, std::sync::atomic::Ordering::SeqCst);
+        flow.ack(chunk);
+        pump.join().unwrap();
+    }
 
     #[test]
     fn closing_a_window_takes_only_its_own_shells() {

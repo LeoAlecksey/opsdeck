@@ -447,50 +447,63 @@ pub fn ai_models(state: tauri::State<AiState>) -> AiModels {
 
 /// Context window of the built-in engine (Settings → Local AI); the running engine is stopped.
 #[tauri::command]
-pub fn ai_set_ctx(state: tauri::State<AiState>, ctx: u32) -> Result<(), String> {
-    if !CTX_OPTIONS.contains(&ctx) {
-        return Err("такого размера контекста нет в списке".into());
-    }
-    let mut c = choice();
-    c.ctx = ctx;
-    store::save_json(CHOICE_FILE, &c)?;
-    // the next request starts the engine with the new context
-    stop_server(&state);
-    Ok(())
+pub async fn ai_set_ctx(app: AppHandle, ctx: u32) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if !CTX_OPTIONS.contains(&ctx) {
+            return Err("такого размера контекста нет в списке".into());
+        }
+        let mut c = choice();
+        c.ctx = ctx;
+        store::save_json(CHOICE_FILE, &c)?;
+        // the next request starts the engine with the new context
+        stop_server(&app.state::<AiState>());
+        Ok(())
+    })
+    .await
+    .map_err(err)?
 }
 
 /// GPU acceleration on/off. The engine for the new mode is downloaded by "Установить".
 #[tauri::command]
-pub fn ai_set_gpu(state: tauri::State<AiState>, on: bool) -> Result<(), String> {
-    if on && vulkan_asset().is_none() {
-        return Err("для этой системы сборки движка под видеокарту нет".into());
-    }
-    let mut c = choice();
-    c.gpu = on;
-    store::save_json(CHOICE_FILE, &c)?;
-    state.gpu_failed.store(false, std::sync::atomic::Ordering::Relaxed);
-    stop_server(&state);
-    Ok(())
+pub async fn ai_set_gpu(app: AppHandle, on: bool) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if on && vulkan_asset().is_none() {
+            return Err("для этой системы сборки движка под видеокарту нет".into());
+        }
+        let mut c = choice();
+        c.gpu = on;
+        store::save_json(CHOICE_FILE, &c)?;
+        let state = app.state::<AiState>();
+        state.gpu_failed.store(false, std::sync::atomic::Ordering::Relaxed);
+        stop_server(&state);
+        Ok(())
+    })
+    .await
+    .map_err(err)?
 }
 
 /// Pick a model (`custom` + a path to a .gguf file). The running server is stopped, so the
 /// next request starts with the new model.
 #[tauri::command]
-pub fn ai_select(state: tauri::State<AiState>, model: String, custom_path: Option<String>) -> Result<(), String> {
-    let mut c = choice();
-    if model == CUSTOM {
-        let p = PathBuf::from(custom_path.unwrap_or_default().trim());
-        if !p.is_file() || p.extension().is_none_or(|e| !e.eq_ignore_ascii_case("gguf")) {
-            return Err("нужен существующий файл модели .gguf".into());
+pub async fn ai_select(app: AppHandle, model: String, custom_path: Option<String>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut c = choice();
+        if model == CUSTOM {
+            let p = PathBuf::from(custom_path.unwrap_or_default().trim());
+            if !p.is_file() || p.extension().is_none_or(|e| !e.eq_ignore_ascii_case("gguf")) {
+                return Err("нужен существующий файл модели .gguf".into());
+            }
+            c.custom_path = p.to_string_lossy().into_owned();
+        } else if !MODELS.iter().any(|m| m.id == model) {
+            return Err(format!("нет такой модели: {model}"));
         }
-        c.custom_path = p.to_string_lossy().into_owned();
-    } else if !MODELS.iter().any(|m| m.id == model) {
-        return Err(format!("нет такой модели: {model}"));
-    }
-    c.model = model;
-    store::save_json(CHOICE_FILE, &c)?;
-    stop_server(&state);
-    Ok(())
+        c.model = model;
+        store::save_json(CHOICE_FILE, &c)?;
+        stop_server(&app.state::<AiState>());
+        Ok(())
+    })
+    .await
+    .map_err(err)?
 }
 
 /// Native "choose a .gguf file" dialog; None when cancelled.
@@ -513,14 +526,18 @@ pub async fn ai_pick_model(app: AppHandle) -> Option<String> {
 
 /// Delete one downloaded model (the engine and other models stay).
 #[tauri::command]
-pub fn ai_remove_model(state: tauri::State<AiState>, id: String) -> Result<(), String> {
-    let m = MODELS.iter().find(|m| m.id == id).ok_or("нет такой модели")?;
-    stop_server(&state);
-    let p = preset_path(m)?;
-    if p.exists() {
-        fs::remove_file(&p).map_err(err)?;
-    }
-    Ok(())
+pub async fn ai_remove_model(app: AppHandle, id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let m = MODELS.iter().find(|m| m.id == id).ok_or("нет такой модели")?;
+        stop_server(&app.state::<AiState>());
+        let p = preset_path(m)?;
+        if p.exists() {
+            fs::remove_file(&p).map_err(err)?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(err)?
 }
 
 fn progress(app: &AppHandle, stage: &str, done: u64, total: u64) {
@@ -953,10 +970,14 @@ pub fn ai_cancel(state: tauri::State<AiState>) {
 
 /// Remove the engine and all downloaded models.
 #[tauri::command]
-pub fn ai_remove(state: tauri::State<AiState>) -> Result<(), String> {
-    stop_server(&state);
-    let dir = ai_dir()?;
-    fs::remove_dir_all(&dir).map_err(err)
+pub async fn ai_remove(app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        stop_server(&app.state::<AiState>());
+        let dir = ai_dir()?;
+        fs::remove_dir_all(&dir).map_err(err)
+    })
+    .await
+    .map_err(err)?
 }
 
 fn free_port() -> Result<u16, String> {

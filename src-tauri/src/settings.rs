@@ -84,8 +84,9 @@ pub fn ai_api_key() -> String {
 
 /// Forget the external AI server's API key.
 #[tauri::command]
-pub fn ai_key_clear() {
-    store::secret_delete(AI_KEY);
+pub async fn ai_key_clear() {
+    // a keyring call may wait for the OS keychain to unlock: not on the UI thread
+    let _ = tauri::async_runtime::spawn_blocking(|| store::secret_delete(AI_KEY)).await;
 }
 
 fn filled() -> Settings {
@@ -144,8 +145,9 @@ pub async fn current() -> Settings {
     }
 }
 
-#[tauri::command]
-pub fn settings_set(mut settings: Settings) -> Result<(), String> {
+/// The slow half of `settings_set`, kept synchronous for callers that already run on a blocking
+/// thread (notes' vault activation).
+pub fn save(mut settings: Settings) -> Result<(), String> {
     // a newly typed key goes to the keyring; an empty field keeps the saved one
     let key = settings.ai_api_key.trim();
     if !key.is_empty() {
@@ -156,6 +158,14 @@ pub fn settings_set(mut settings: Settings) -> Result<(), String> {
         settings.obsidian_vault = canon;
     }
     store::save_json(FILE, &settings)
+}
+
+#[tauri::command]
+pub async fn settings_set(settings: Settings) -> Result<(), String> {
+    // keyring + sync_all + two renames; a keyring unlock can wait for the user
+    tauri::async_runtime::spawn_blocking(move || save(settings))
+        .await
+        .map_err(|e| format!("не удалось сохранить настройки в фоне: {e}"))?
 }
 
 /// The notes folder as an absolute path, if it exists. A folder that is missing now (an unmounted
