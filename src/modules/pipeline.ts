@@ -43,6 +43,10 @@ export type Job = {
   file: string;
   line: number;
   extendsFrom: string[];
+  /** `extends` parents that are not in the files we could read (a remote include): the inherited part is unknown */
+  missingExtends?: string[];
+  /** the job declares its own `rules`; they win over anything a missing template could add */
+  ownRules?: boolean;
   image?: string;
 };
 
@@ -104,10 +108,16 @@ function deepMerge(base: any, over: any): any {
   return out;
 }
 
+/** Direct `extends` parents of a job: a string or a list. */
+function extendsParents(node: any): string[] {
+  const e = isObj(node) ? node.extends : undefined;
+  return typeof e === "string" ? [e] : Array.isArray(e) ? e.map(String) : [];
+}
+
 function applyExtends(name: string, doc: Record<string, any>, seen: string[] = []): any {
   const node = doc[name];
   if (!isObj(node)) return node;
-  const parents = typeof node.extends === "string" ? [node.extends] : Array.isArray(node.extends) ? node.extends : [];
+  const parents = extendsParents(node);
   if (!parents.length) return node;
   if (seen.includes(name)) return node; // a cycle in extends: stop, do not hang
   let base: any = {};
@@ -117,6 +127,21 @@ function applyExtends(name: string, doc: Record<string, any>, seen: string[] = [
   }
   const { extends: _drop, ...own } = node;
   return deepMerge(base, own);
+}
+
+/** `extends` parents that are not among the files we could read, including the ones behind parents we have. */
+function missingExtends(name: string, doc: Record<string, any>): string[] {
+  const out = new Set<string>();
+  const walk = (n: string, seen: Set<string>) => {
+    if (seen.has(n)) return; // a cycle in extends
+    seen.add(n);
+    for (const p of extendsParents(doc[n])) {
+      if (p in doc) walk(p, seen);
+      else out.add(p);
+    }
+  };
+  walk(name, new Set());
+  return [...out];
 }
 
 /** Line of a top-level key, so a job can be opened where it is declared (the name may be quoted). */
@@ -171,13 +196,18 @@ export function parseGitlab(files: Record<string, string>, entry = ".gitlab-ci.y
 
   for (const name of Object.keys(doc)) {
     if (GITLAB_KEYWORDS.has(name) || isTemplate(name)) continue;
+    const declared = doc[name];
+    const parents = extendsParents(declared);
     const j = applyExtends(name, doc);
-    if (!isObj(j) || (!j.script && !j.trigger && !j.extends && !j.run)) continue; // not a job
+    // applyExtends drops `extends` itself: a job whose template lies in a file we cannot read (a remote
+    // include) still exists, so the declared parents are what tell it apart from a stray top-level key.
+    if (!isObj(j) || (!j.script && !j.trigger && !j.run && !parents.length)) continue; // not a job
     const needsRaw = j.needs;
     const needs = (Array.isArray(needsRaw) ? needsRaw : needsRaw !== undefined ? [needsRaw] : [])
       .map((n: any) => (typeof n === "string" ? n : n?.job ?? n?.pipeline ?? ""))
       .filter(Boolean);
     const o = origin.get(name) ?? { file: entry, line: 1 };
+    const missing = missingExtends(name, doc);
     out.jobs.push({
       name, stage: String(j.stage ?? "test"), // GitLab's own default
       needs, needsDeclared: needsRaw !== undefined,
@@ -191,7 +221,9 @@ export function parseGitlab(files: Record<string, string>, entry = ".gitlab-ci.y
         : j.trigger.include ? "дочерний пайплайн" : "trigger",
       parallel: typeof j.parallel === "number" ? j.parallel : isObj(j.parallel) && isObj(j.parallel.matrix) ? undefined : Array.isArray(j.parallel?.matrix) ? j.parallel.matrix.reduce((n: number, m: any) => n + Object.values(m).reduce((p: number, v: any) => p * (Array.isArray(v) ? v.length : 1), 1), 0) : undefined,
       file: o.file, line: o.line,
-      extendsFrom: typeof doc[name]?.extends === "string" ? [doc[name].extends] : Array.isArray(doc[name]?.extends) ? doc[name].extends : [],
+      extendsFrom: parents,
+      missingExtends: missing.length ? missing : undefined,
+      ownRules: Array.isArray(declared?.rules) && declared.rules.length > 0,
       image: typeof j.image === "string" ? j.image : j.image?.name,
     });
   }
@@ -530,6 +562,11 @@ export function plan(p: Pipeline, c: RunCtx): Planned[] {
     if (w.status === "unknown") return p.jobs.map((job) => ({ job, status: "unknown" as Status, reason: `workflow ${w.reason}` }));
   }
   return p.jobs.map((job) => {
+    // The template behind `extends` is not among the files we could read. The job exists in GitLab, but the
+    // template may add or override rules, so whether it runs cannot be known here.
+    if (job.missingExtends?.length && !job.ownRules) {
+      return { job, status: "unknown" as Status, reason: `extends ${job.missingExtends.join(", ")} не раскрыт — условие задачи неизвестно` };
+    }
     if (job.rules) return { job, ...planRules(job.rules, c, vars, job.when) };
     if (job.except !== undefined && onlyExcept(job.except, c, vars) === true) return { job, status: "skip" as Status, reason: "except" };
     if (job.only !== undefined) {

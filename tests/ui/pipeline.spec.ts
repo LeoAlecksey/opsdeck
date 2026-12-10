@@ -54,6 +54,27 @@ test.describe("IDE: pipeline graph", () => {
     expect(await page.evaluate(() => (window as any).__sent)).toContain("запустится");
   });
 
+  test("a job whose extends template is not in the read files still shows its matrix", async ({ app, page }) => {
+    const ci = `stages: [ota]
+ota::neo:
+  extends: ".ota_neo_matrix"
+  parallel:
+    matrix:
+      - OTA: [a, b]
+        NEO: [1, 2, 3]
+`;
+    await app.override("code_read", { text: ci });
+    await page.locator("[data-a=pipeline]").click();
+    // the parent template is outside the files: the job is still on the graph, with its matrix size
+    const neo = job(page, "ota::neo", ".unknown");
+    await expect(neo).toBeVisible();
+    await expect(neo).toContainText("×6");
+    await neo.click();
+    const box = page.locator(".pipe-detail");
+    await expect(box).toContainText("extends .ota_neo_matrix");
+    await expect(box).toContainText("условие задачи неизвестно");
+  });
+
   test("the button is hidden in a project without CI", async ({ app, page }) => {
     await app.override("fs_list", [{ name: "main.tf", dir: false, link: false, size: 10 }]);
     await page.evaluate(() => window.dispatchEvent(new CustomEvent("open-in-code", { detail: { path: "/home/demo/projects/plain" } })));

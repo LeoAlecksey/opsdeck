@@ -101,6 +101,61 @@ downstream:
   });
 });
 
+describe("GitLab: a job that lives in extends", () => {
+  const files = {
+    ".gitlab-ci.yml": `
+stages: [ota]
+ota::neo:
+  extends: ".ota_neo_matrix"
+  parallel:
+    matrix:
+      - OTA: [a, b]
+        NEO: [1, 2, 3]
+`,
+  };
+
+  it("is shown when its template is outside the read files, and the condition is honestly unknown", () => {
+    const p = parseGitlab(files);
+    expect(p.jobs).toHaveLength(1);
+    expect(p.jobs[0]).toMatchObject({
+      name: "ota::neo",
+      stage: "test",
+      extendsFrom: [".ota_neo_matrix"],
+      missingExtends: [".ota_neo_matrix"],
+      ownRules: false,
+      parallel: 6,
+      file: ".gitlab-ci.yml",
+    });
+    const [planned] = plan(p, ctx());
+    expect(planned.status).toBe("unknown");
+    expect(planned.reason).toContain("extends .ota_neo_matrix");
+  });
+
+  it("is a job when the local template has only a matrix and no script", () => {
+    const p = parseGitlab({ ".gitlab-ci.yml": `
+.ota_neo_matrix:
+  parallel:
+    matrix:
+      - OTA: [a, b]
+ota::neo:
+  extends: ".ota_neo_matrix"
+` });
+    expect(p.jobs.map((j) => [j.name, j.parallel, j.missingExtends])).toEqual([["ota::neo", 2, undefined]]);
+  });
+
+  it("its own rules decide even when the template is missing", () => {
+    const p = parseGitlab({ ".gitlab-ci.yml": `
+ota::neo:
+  extends: ".ota_neo_matrix"
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+  script: [make neo]
+` });
+    expect(status(plan(p, ctx({ branch: "main" })))).toEqual({ "ota::neo": "run" });
+    expect(status(plan(p, ctx({ branch: "dev" })))).toEqual({ "ota::neo": "skip" });
+  });
+});
+
 describe("rules: what runs on which branch", () => {
   const p = parseGitlab({ ".gitlab-ci.yml": `
 stages: [test, deploy]

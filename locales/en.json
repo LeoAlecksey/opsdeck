@@ -2409,5 +2409,6 @@
  "YAML ресурсов": "Resource YAML",
  "Применено ресурсов": "Resources applied",
  "метки ноды: pool=workers": "node labels: pool=workers",
- "Фильтр по меткам ноды для Pods и Nodes": "Filter Pods and Nodes by node labels"
+ "Фильтр по меткам ноды для Pods и Nodes": "Filter Pods and Nodes by node labels",
+ "extends {} не раскрыт — условие задачи неизвестно": "the {} template behind extends is not resolved — the job's condition is unknown"
 }
