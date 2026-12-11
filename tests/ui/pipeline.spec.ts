@@ -40,6 +40,52 @@ test.describe("IDE: pipeline graph", () => {
     await expect(page.locator(".pipe-note")).toContainText("только в main: release");
   });
 
+  test("the trigger decides: a tag, a merge request target, a push to main", async ({ app, page }) => {
+    const ci = `stages: [test, deploy]
+mr-only:
+  stage: test
+  script: [make mr]
+  rules:
+    - if: $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "master"
+push-main:
+  stage: deploy
+  script: [make deploy]
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+tag-only:
+  stage: deploy
+  script: [make publish]
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v/
+`;
+    await app.override("code_read", { text: ci });
+    await page.locator("[data-a=pipeline]").click();
+    // every tag of the repository is offered, not just typed in
+    await expect(page.locator("#pipe-tags option")).toHaveCount(3);
+    // a push to the current branch starts neither a tag job nor a merge request one
+    await expect(job(page, "tag-only", ".skip")).toBeVisible();
+    await expect(job(page, "mr-only", ".skip")).toBeVisible();
+    // «тег»: the newest tag is filled in at once, so tag-only jobs are not skipped for no visible reason
+    await page.locator(".pipe-event").selectOption("tag");
+    await expect(page.locator(".pipe-tag")).toHaveValue("v1.2.0");
+    await expect(job(page, "tag-only", ".run")).toBeVisible();
+    await page.locator(".pipe-tag").fill("nightly-2026-12-11");
+    await expect(job(page, "tag-only", ".skip")).toBeVisible();
+    // merge request: the source and the target branch both matter
+    await page.locator(".pipe-event").selectOption("merge_request");
+    await page.locator(".pipe-branch").fill("feature/x");
+    await page.locator(".pipe-target").fill("master");
+    await expect(job(page, "mr-only", ".run")).toBeVisible();
+    await page.locator(".pipe-target").fill("main");
+    await expect(job(page, "mr-only", ".skip")).toBeVisible();
+    // push: the branch named in the rule decides
+    await page.locator(".pipe-event").selectOption("push");
+    await page.locator(".pipe-branch").fill("main");
+    await expect(job(page, "push-main", ".run")).toBeVisible();
+    await page.locator(".pipe-branch").fill("dev");
+    await expect(job(page, "push-main", ".skip")).toBeVisible();
+  });
+
   test("a job opens where it is declared, and goes to the AI", async ({ page }) => {
     await page.evaluate(() => window.addEventListener("send-to-ai", (e) => { (window as any).__sent = (e as CustomEvent<string>).detail; }));
     await page.locator("[data-a=pipeline]").click();

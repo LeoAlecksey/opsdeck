@@ -12,6 +12,8 @@ export type PipeView = {
    */
   show(p: Pipeline, opts: {
     branches: string[];
+    /** tags of the repository, newest first: `$CI_COMMIT_TAG` rules can be checked against a real one */
+    tags?: string[];
     defaultBranch: string;
     onOpen: (job: Job) => void;
     onAi: (text: string) => void;
@@ -52,9 +54,11 @@ export function mountPipeline(el: HTMLElement): PipeView {
   el.innerHTML = `
     <div class="pipe-bar">
       <label class="inline">Событие <select class="pipe-event">${EVENTS.map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join("")}</select></label>
-      <label class="inline pipe-branch-l">Ветка <input class="pipe-branch" list="pipe-branches" spellcheck="false" /></label>
+      <label class="inline pipe-branch-l"><span class="pipe-branch-label">Ветка</span> <input class="pipe-branch" list="pipe-branches" spellcheck="false" /></label>
       <datalist id="pipe-branches"></datalist>
-      <label class="inline pipe-tag-l" hidden>Тег <input class="pipe-tag" placeholder="v1.2.0" spellcheck="false" /></label>
+      <label class="inline pipe-target-l" hidden title="Целевая ветка merge request">Целевая <input class="pipe-target" list="pipe-branches" spellcheck="false" /></label>
+      <label class="inline pipe-tag-l" hidden>Тег <input class="pipe-tag" list="pipe-tags" placeholder="v1.2.0" spellcheck="false" /></label>
+      <datalist id="pipe-tags"></datalist>
       <input class="pipe-find" placeholder="найти задачу…" spellcheck="false" title="Фильтр по имени задачи" />
       <span class="spacer"></span>
       <button class="ghost pipe-refresh" data-a="refresh" title="Перечитать CI-файлы и перестроить граф">${icon("refresh", 14)}</button>
@@ -76,6 +80,7 @@ export function mountPipeline(el: HTMLElement): PipeView {
 
   const $ = <T extends HTMLElement = HTMLElement>(s: string) => el.querySelector<T>(s)!;
   const eventSel = $<HTMLSelectElement>(".pipe-event"), branchIn = $<HTMLInputElement>(".pipe-branch"), tagIn = $<HTMLInputElement>(".pipe-tag");
+  const branchLabel = $(".pipe-branch-label"), targetIn = $<HTMLInputElement>(".pipe-target");
   const changesIn = $<HTMLInputElement>(".pipe-changes"), varsIn = $<HTMLInputElement>(".pipe-vars");
   const cmpCb = $<HTMLInputElement>(".pipe-cmp"), branch2 = $<HTMLInputElement>(".pipe-branch2");
   const findIn = $<HTMLInputElement>(".pipe-find"), optsBtn = $<HTMLElement>("[data-a=opts]"), optsBox = $(".pipe-opts");
@@ -101,6 +106,7 @@ export function mountPipeline(el: HTMLElement): PipeView {
   const ctx = (branch: string): RunCtx => ({
     event: eventSel.value as RunCtx["event"],
     branch, tag: tagIn.value.trim() || undefined,
+    targetBranch: targetIn.value.trim() || undefined,
     changes: changesIn.value.trim() ? list(changesIn.value) : undefined,
     vars: vars(), defaultBranch: opts?.defaultBranch || "main",
   });
@@ -196,6 +202,10 @@ export function mountPipeline(el: HTMLElement): PipeView {
     const keep = { left: graph.scrollLeft, top: graph.scrollTop };
     tagIn.closest("label")!.hidden = eventSel.value !== "tag";
     branchIn.closest("label")!.hidden = eventSel.value === "tag";
+    const mr = eventSel.value === "merge_request";
+    // a merge request compares a source branch with a target one: the second is part of the condition
+    branchLabel.textContent = mr ? "Исходная" : "Ветка";
+    targetIn.closest("label")!.hidden = !mr;
     branch2.hidden = !cmpCb.checked;
     optsBtn.classList.toggle("on", !optsBox.hidden || !!changesIn.value || !!varsIn.value || cmpCb.checked);
 
@@ -356,10 +366,14 @@ export function mountPipeline(el: HTMLElement): PipeView {
   // graph rebuilt between mousedown and mouseup would swallow the click on a job card.
   let timer = 0;
   const redraw = () => { clearTimeout(timer); timer = window.setTimeout(draw, 120); };
-  for (const c of [eventSel, branchIn, tagIn, changesIn, varsIn]) {
+  for (const c of [eventSel, branchIn, tagIn, targetIn, changesIn, varsIn]) {
     c.addEventListener("change", redraw);
     c.addEventListener("input", redraw);
   }
+  eventSel.addEventListener("change", () => {
+    // choosing «тег» with an empty field would skip every tag-only job for no visible reason
+    if (eventSel.value === "tag" && !tagIn.value.trim() && opts?.tags?.length) tagIn.value = opts.tags[0];
+  });
   findIn.addEventListener("input", () => { search = findIn.value; applyFilter(); });
   optsBtn.onclick = () => {
     optsBox.hidden = !optsBox.hidden;
@@ -387,8 +401,10 @@ export function mountPipeline(el: HTMLElement): PipeView {
       pipeline = p;
       opts = o;
       $("#pipe-branches").innerHTML = o.branches.map((b) => `<option value="${esc(b)}"></option>`).join("");
+      $("#pipe-tags").innerHTML = (o.tags ?? []).map((t) => `<option value="${esc(t)}"></option>`).join("");
       if (!branchIn.value) branchIn.value = o.branches[0] ?? o.defaultBranch;
       if (!branch2.value) branch2.value = o.defaultBranch;
+      if (!targetIn.value) targetIn.value = o.defaultBranch;
       openJob = null;
       // a new project or a reload must not leave cards hidden by an old search
       search = "";

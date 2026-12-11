@@ -635,6 +635,18 @@ pub async fn code_git_branches(root: String) -> Result<Branches, String> {
     .map_err(err)?
 }
 
+/// Tag names, newest first: the pipeline graph offers real tags, so `$CI_COMMIT_TAG =~ /^v/` can be checked
+/// against a tag that exists. The cap only limits the suggestions — the field stays free text.
+#[tauri::command]
+pub async fn code_git_tags(root: String) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let out = git(&expand(&root), &["for-each-ref", "--sort=-creatordate", "--count=500", "--format=%(refname:short)", "refs/tags"])?;
+        Ok(out.lines().filter(|l| !l.trim().is_empty()).map(str::to_string).collect())
+    })
+    .await
+    .map_err(err)?
+}
+
 /// A branch or ref name that git accepts and that can't be mistaken for an option.
 fn valid_ref(name: &str) -> bool {
     !name.is_empty() && !name.starts_with('-') && !name.contains("..") && !name.chars().any(|c| c.is_whitespace() || c.is_control() || "~^:?*[\\".contains(c))

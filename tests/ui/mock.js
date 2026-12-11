@@ -382,7 +382,7 @@ release:
     },
     sftp_between: (a) => a.paths.length,
     sftp_mkdir: null, sftp_rename: null, sftp_delete: null,
-    code_git_log: commits, code_git_branches: branches, fs_git_status: { root: proj, branch: "feature/monitoring", files: { "main.tf": "M", "helm/values-prod.yaml": "M", "outputs.tf": "A" } },
+    code_git_log: commits, code_git_branches: branches, code_git_tags: ["v1.2.0", "v1.1.0", "v1.0.0"], fs_git_status: { root: proj, branch: "feature/monitoring", files: { "main.tf": "M", "helm/values-prod.yaml": "M", "outputs.tf": "A" } },
     // CI files of another branch; main carries a release job the feature branch does not have
     code_git_ci_files: (a) => {
       const main = a.rev === "main" || a.rev === "origin/main";

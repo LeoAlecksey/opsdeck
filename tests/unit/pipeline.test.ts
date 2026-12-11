@@ -247,6 +247,19 @@ branch-only:
     expect(status(plan(p, ctx({ event: "merge_request", branch: "feature/x" })))["branch-only"]).toBe("skip");
   });
 
+  it("a merge request: the target branch is part of the condition", () => {
+    const p = parseGitlab({ ".gitlab-ci.yml": `
+to-master:
+  script: [x]
+  rules:
+    - if: $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "master"
+` });
+    expect(status(plan(p, ctx({ event: "merge_request", branch: "feature/x", targetBranch: "master" })))).toEqual({ "to-master": "run" });
+    expect(status(plan(p, ctx({ event: "merge_request", branch: "feature/x", targetBranch: "main" })))).toEqual({ "to-master": "skip" });
+    // without a choice the target is the default branch
+    expect(status(plan(p, ctx({ event: "merge_request", branch: "feature/x", defaultBranch: "master" })))).toEqual({ "to-master": "run" });
+  });
+
   it("an unknown variable or an unsupported form says «unknown», not a guess", () => {
     expect(evalIf('$SECRET_FLAG == "yes"', vars)).toBe(false); // a variable that is not set is an empty string
     expect(evalIf("$SECRET_FLAG", vars)).toBe("unknown");
@@ -316,6 +329,13 @@ jobs:
     expect(githubTriggered(only.workflow, ctx({ changes: ["src/a.ts"] })).ok).toBe(true);
     expect(githubTriggered(only.workflow, ctx({ changes: ["README.md"] })).ok).toBe(false);
     expect(githubTriggered(only.workflow, ctx()).ok).toBe("unknown");
+  });
+
+  it("pull_request.branches filters the target branch, not the source one", () => {
+    const pr = parseGithub("w.yml", "on:\n  pull_request:\n    branches: [main]\njobs:\n  a: { runs-on: x, steps: [] }\n");
+    expect(status(plan(pr, ctx({ event: "merge_request", branch: "feature/x", targetBranch: "main" })))).toEqual({ a: "run" });
+    expect(status(plan(pr, ctx({ event: "merge_request", branch: "feature/x", targetBranch: "release" })))).toEqual({ a: "skip" });
+    expect(evalGithubIf("${{ github.base_ref == 'release' }}", ctx({ event: "merge_request", targetBranch: "release" }))).toBe(true);
   });
 
   it("if: contains / == over github.*", () => {

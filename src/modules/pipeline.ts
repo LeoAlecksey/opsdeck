@@ -14,7 +14,10 @@ export type Trigger = "push" | "merge_request" | "tag" | "schedule" | "manual" |
 /** What the pipeline is asked about: the branch, the event and what has changed. */
 export type RunCtx = {
   event: Trigger;
+  /** the branch the pipeline runs for (the source branch of a merge request) */
   branch: string;
+  /** the branch a merge request targets; `defaultBranch` when not given */
+  targetBranch?: string;
   tag?: string;
   /** paths changed in the commit / MR, for `rules:changes` and `on.push.paths` */
   changes?: string[];
@@ -378,7 +381,7 @@ export function gitlabVars(c: RunCtx): Record<string, string> {
   v.CI_MERGE_REQUEST_ID = mr ? "1" : "";
   v.CI_MERGE_REQUEST_IID = mr ? "1" : "";
   v.CI_MERGE_REQUEST_SOURCE_BRANCH_NAME = mr ? c.branch : "";
-  v.CI_MERGE_REQUEST_TARGET_BRANCH_NAME = mr ? def : "";
+  v.CI_MERGE_REQUEST_TARGET_BRANCH_NAME = mr ? c.targetBranch || def : "";
   v.CI_OPEN_MERGE_REQUESTS = "";
   v.CI_PIPELINE_TRIGGERED = "";
   // depend on the commit, not on the choice above: empty unless the user types them in
@@ -534,7 +537,7 @@ export function evalGithubIf(expr: string, c: RunCtx): Tri {
     "github.ref": c.event === "merge_request" ? `refs/pull/1/merge` : ref,
     "github.ref_name": c.event === "tag" ? c.tag ?? "" : c.branch,
     "github.ref_type": c.event === "tag" ? "tag" : "branch",
-    "github.base_ref": c.event === "merge_request" ? c.defaultBranch ?? "main" : "",
+    "github.base_ref": c.event === "merge_request" ? c.targetBranch || c.defaultBranch || "main" : "",
     "github.head_ref": c.event === "merge_request" ? c.branch : "",
     "github.repository": "owner/repo",
     "github.actor": "user",
@@ -590,15 +593,21 @@ export function githubTriggered(on: any, c: RunCtx): { ok: Tri; reason: string }
   const cfg = isObj(on) ? on[want] ?? on[want === "pull_request" ? "pull_request_target" : want] : undefined;
   if (!isObj(cfg)) return { ok: true, reason: `on: ${want}` };
   const list = (k: string): string[] | undefined => (Array.isArray(cfg[k]) ? cfg[k].map(String) : undefined);
-  const refName = c.event === "tag" ? c.tag ?? "" : c.branch;
+  // a pull request's on: branches filter matches the base branch, not the head one
+  const refName = c.event === "tag" ? c.tag ?? "" : c.event === "merge_request" ? c.targetBranch || c.defaultBranch || "main" : c.branch;
   if (c.event === "tag") {
     const tags = list("tags");
     if (tags && !tags.some((p) => globMatch(p, refName))) return { ok: false, reason: `тег ${refName} не подходит под tags: ${tags.join(", ")}` };
     if (!tags && list("branches")) return { ok: false, reason: "on: push только для веток" };
   } else {
+    const mr = c.event === "merge_request";
     const br = list("branches"), ign = list("branches-ignore");
-    if (br && !br.some((p) => globMatch(p, refName))) return { ok: false, reason: `ветка ${refName} не подходит под branches: ${br.join(", ")}` };
-    if (ign && ign.some((p) => globMatch(p, refName))) return { ok: false, reason: `ветка ${refName} в branches-ignore` };
+    if (br && !br.some((p) => globMatch(p, refName))) {
+      return { ok: false, reason: mr ? `целевая ветка ${refName} не подходит под branches: ${br.join(", ")}` : `ветка ${refName} не подходит под branches: ${br.join(", ")}` };
+    }
+    if (ign && ign.some((p) => globMatch(p, refName))) {
+      return { ok: false, reason: mr ? `целевая ветка ${refName} в branches-ignore` : `ветка ${refName} в branches-ignore` };
+    }
     if (!br && !ign && c.event === "push" && list("tags")) return { ok: false, reason: "on: push только для тегов" };
   }
   const paths = list("paths"), pIgn = list("paths-ignore");

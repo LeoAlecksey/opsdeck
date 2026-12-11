@@ -2438,5 +2438,10 @@
  "исходный блок в файле": "source block in the file",
  "YAML скопирован": "YAML copied",
  "уровень {}": "level {}",
- "различий: {}": "differences: {}"
+ "различий: {}": "differences: {}",
+ "Целевая": "Target",
+ "Исходная": "Source",
+ "Целевая ветка merge request": "The branch a merge request targets",
+ "целевая ветка {} не подходит под branches: {}": "target branch {} does not match branches: {}",
+ "целевая ветка {} в branches-ignore": "target branch {} is in branches-ignore"
 }

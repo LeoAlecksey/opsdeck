@@ -1065,12 +1065,16 @@ export function mountCode(root: HTMLElement) {
     host.hidden = true;
     empty.hidden = true;
     $("[data-a=pipeline]").classList.add("on");
-    const branches = await invoke<Branches>("code_git_branches", { root: git.root || project }).catch(() => null);
+    const [branches, tags] = await Promise.all([
+      invoke<Branches>("code_git_branches", { root: git.root || project }).catch(() => null),
+      invoke<string[]>("code_git_tags", { root: git.root || project }).catch(() => []),
+    ]);
     const names = branches
       ? [...[branches.current], ...branches.local.map((b) => b.name), ...branches.remote.map((b) => b.name)].filter((v, i, a) => v && a.indexOf(v) === i)
       : [git.branch].filter(Boolean);
     pipe!.show(p, {
-      branches: names, defaultBranch: names.includes("main") ? "main" : names.includes("master") ? "master" : names[0] ?? "main",
+      branches: names, tags: tags ?? [],
+      defaultBranch: names.includes("main") ? "main" : names.includes("master") ? "master" : names[0] ?? "main",
       onOpen: (job) => { closePipeline(); void openFile(join(project!, job.file), job.line, true, job.endLine); },
       onAi: (text) => window.dispatchEvent(new CustomEvent("send-to-ai", { detail: text })),
       onRefresh: () => refreshPipeline(),
