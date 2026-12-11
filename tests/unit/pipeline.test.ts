@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { diffPlans, evalGithubIf, evalIf, githubTriggered, globMatch, levels, missingVars, parseGithub, parseGitlab, plan, type RunCtx } from "../../src/modules/pipeline";
+import { blockOf, comparePlans, diffPlans, evalGithubIf, evalIf, githubTriggered, globMatch, levels, missingVars, parseGithub, parseGitlab, plan, type RunCtx } from "../../src/modules/pipeline";
 
 const ctx = (p: Partial<RunCtx> = {}): RunCtx => ({ event: "push", branch: "main", defaultBranch: "main", ...p });
 const status = (p: ReturnType<typeof plan>) => Object.fromEntries(p.map((x) => [x.job.name, x.status]));
@@ -350,6 +350,92 @@ nightly:
   });
 });
 
+describe("the source block and the effective config", () => {
+  const text = `stages: [build, test]
+.base:
+  image: alpine:3.20
+"build job":
+  extends: .base
+  script:
+    - make
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+
+unit:
+  script: [make test]
+`;
+  const p = parseGitlab({ ".gitlab-ci.yml": text });
+  const build = p.jobs.find((j) => j.name === "build job")!;
+
+  it("selects the whole declared block, so «Изменить» highlights the job, not one line", () => {
+    expect([build.line, build.endLine]).toEqual([4, 9]);
+    expect(build.raw).toContain("extends: .base");
+    expect(build.raw).toContain('if: $CI_COMMIT_BRANCH == "main"');
+    expect(build.raw).not.toContain("unit:");
+  });
+
+  it("keeps the merged configuration for the YAML preview", () => {
+    expect(build.config).toMatchObject({ image: "alpine:3.20", script: ["make"] });
+    expect(build.config.extends).toBeUndefined();
+  });
+
+  it("a block goes up to the next key of the same indent; quoted names work", () => {
+    expect(blockOf(text, "build job")).toEqual({ line: 4, endLine: 9 });
+    expect(blockOf(text, "unit")).toEqual({ line: 11, endLine: 12 });
+    expect(blockOf(text, "missing")).toBeNull();
+  });
+
+  it("GitHub jobs are found under jobs:, among the steps of a neighbour", () => {
+    const wf = `name: ci
+on: push
+jobs:
+  first:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo one
+  second:
+    needs: first
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo two
+`;
+    const g = parseGithub(".github/workflows/ci.yml", wf);
+    const second = g.jobs.find((j) => j.name === "second")!;
+    expect([second.line, second.endLine]).toEqual([8, 12]);
+    expect(second.raw).toContain("echo two");
+    expect(second.config).toMatchObject({ needs: "first" });
+  });
+
+  it("default: is part of the effective config, but a job's own keyword wins", () => {
+    const d = parseGitlab({ ".gitlab-ci.yml": `default:
+  image: alpine:3.20
+  retry: 2
+.base:
+  image: debian:12
+job:
+  extends: .base
+  script: [make]
+plain:
+  script: [make]
+` });
+    expect(d.jobs.find((j) => j.name === "job")!.config).toMatchObject({ image: "debian:12", retry: 2 });
+    expect(d.jobs.find((j) => j.name === "plain")!.config).toMatchObject({ image: "alpine:3.20", retry: 2 });
+  });
+});
+
+describe("parallel:matrix in the detail panel", () => {
+  it("keeps the axes and their size", () => {
+    const p = parseGitlab({ ".gitlab-ci.yml": `ota::neo:
+  extends: .ota_neo_matrix
+  parallel:
+    matrix:
+      - OTA: [a, b]
+        NEO: [1, 2, 3]
+` });
+    expect(p.jobs[0].matrix).toEqual([{ axes: { OTA: ["a", "b"], NEO: ["1", "2", "3"] }, count: 6 }]);
+  });
+});
+
 describe("comparing two contexts", () => {
   it("shows which jobs appear or disappear on another branch", () => {
     const p = parseGitlab({ ".gitlab-ci.yml": `
@@ -362,5 +448,12 @@ deploy:
 ` });
     const d = diffPlans(plan(p, ctx({ branch: "main" })), plan(p, ctx({ branch: "feature/x" })));
     expect(d).toEqual([{ name: "deploy", from: "run", to: "skip" }]);
+  });
+
+  it("two branches: a job that only one of them has is a difference too", () => {
+    const a = parseGitlab({ ".gitlab-ci.yml": "a:\n  script: [x]\n" });
+    const b = parseGitlab({ ".gitlab-ci.yml": "a:\n  script: [x]\nrelease:\n  script: [y]\n" });
+    expect(comparePlans(plan(a, ctx()), plan(b, ctx()))).toEqual([{ name: "release", from: undefined, to: "run" }]);
+    expect(comparePlans(plan(b, ctx()), plan(a, ctx()))).toEqual([{ name: "release", from: "run", to: undefined }]);
   });
 });

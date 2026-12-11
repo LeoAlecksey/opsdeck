@@ -48,6 +48,14 @@ export type Job = {
   /** the job declares its own `rules`; they win over anything a missing template could add */
   ownRules?: boolean;
   image?: string;
+  /** the merged configuration: `extends`, `!reference` and `default` already applied */
+  config?: any;
+  /** the job's own block as written in its file, without what comes from templates */
+  raw?: string;
+  /** last line of that block, so the editor can select the whole job, not only its name */
+  endLine?: number;
+  /** axes of `parallel:matrix` / `strategy.matrix`, when the job is multiplied */
+  matrix?: { axes: Record<string, string[]>; count: number }[];
 };
 
 export type Pipeline = {
@@ -152,6 +160,53 @@ function lineOf(text: string, key: string): number {
   return m ? text.slice(0, m.index).split("\n").length : 1;
 }
 
+/**
+ * The declared block of a job: from its key to the next key at the same indent (or the end of the file).
+ * The editor selects this range on «Изменить», so the whole job is highlighted instead of only its name.
+ */
+export function blockOf(text: string, key: string, indent = 0): { line: number; endLine: number } | null {
+  const name = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(`^[ \\t]{${indent}}(?:"${name}"|'${name}'|${name})[ \\t]*:`, "m");
+  const m = re.exec(text);
+  if (!m) return null;
+  const lines = text.split("\n");
+  let endLine = text.slice(0, m.index).split("\n").length;
+  for (let i = endLine; i < lines.length; i++) {
+    const l = lines[i];
+    if (!l.trim()) continue;
+    const ind = l.match(/^[ \t]*/)![0].length;
+    if (ind <= indent) {
+      // a comment or a document marker at the job's own level is not part of the block
+      if (/^\s*#/.test(l) || /^\s*(---|\.\.\.)\s*$/.test(l)) continue;
+      break;
+    }
+    endLine = i + 1;
+  }
+  return { line: text.slice(0, m.index).split("\n").length, endLine };
+}
+
+/** The block of a job in a GitHub workflow, where jobs sit under `jobs:` two spaces in. */
+function githubBlock(text: string, key: string): { line: number; endLine: number } | null {
+  return blockOf(text, key, 2);
+}
+
+/** `parallel:matrix` (GitLab) and `strategy.matrix` (GitHub) as axes a person can read. */
+function matrixAxes(matrix: any): Job["matrix"] {
+  const list = Array.isArray(matrix) ? matrix : isObj(matrix) ? [matrix] : [];
+  const out: { axes: Record<string, string[]>; count: number }[] = [];
+  for (const m of list) {
+    if (!isObj(m)) continue;
+    const axes: Record<string, string[]> = {};
+    for (const [k, v] of Object.entries(m)) {
+      if (k === "include" || k === "exclude" || !Array.isArray(v)) continue;
+      axes[k] = v.map(String);
+    }
+    if (!Object.keys(axes).length) continue;
+    out.push({ axes, count: Object.values(axes).reduce((n, v) => n * v.length, 1) });
+  }
+  return out.length ? out : undefined;
+}
+
 // ---------- GitLab ----------
 
 const GITLAB_KEYWORDS = new Set(["stages", "variables", "default", "include", "workflow", "image", "services", "before_script", "after_script", "cache", "pages:deploy"]);
@@ -164,6 +219,7 @@ const isTemplate = (name: string) => name.startsWith(".");
 export function parseGitlab(files: Record<string, string>, entry = ".gitlab-ci.yml"): Pipeline {
   const out: Pipeline = { kind: "gitlab", stages: [], jobs: [], unresolved: [], errors: [] };
   const origin = new Map<string, { file: string; line: number }>();
+  const source = new Map<string, string>();
   let doc: Record<string, any> = {};
   const seenFiles = new Set<string>();
 
@@ -173,6 +229,7 @@ export function parseGitlab(files: Record<string, string>, entry = ".gitlab-ci.y
     seenFiles.add(clean);
     const text = files[clean] ?? files["./" + clean] ?? files["/" + clean];
     if (text === undefined) { out.unresolved.push(clean); return; }
+    source.set(clean, text);
     let parsed: any;
     try { parsed = readYaml(text); } catch (e) { out.errors.push(`${clean}: ${(e as Error).message}`); return; }
     if (!isObj(parsed)) return;
@@ -193,12 +250,14 @@ export function parseGitlab(files: Record<string, string>, entry = ".gitlab-ci.y
 
   out.stages = Array.isArray(doc.stages) ? doc.stages.map(String) : ["build", "test", "deploy"];
   out.workflow = doc.workflow;
+  // GitLab applies `default:` to every job unless the job (or its template) sets the keyword itself
+  const defaults = isObj(doc.default) ? doc.default : {};
 
   for (const name of Object.keys(doc)) {
     if (GITLAB_KEYWORDS.has(name) || isTemplate(name)) continue;
     const declared = doc[name];
     const parents = extendsParents(declared);
-    const j = applyExtends(name, doc);
+    const j = deepMerge(defaults, applyExtends(name, doc));
     // applyExtends drops `extends` itself: a job whose template lies in a file we cannot read (a remote
     // include) still exists, so the declared parents are what tell it apart from a stray top-level key.
     if (!isObj(j) || (!j.script && !j.trigger && !j.run && !parents.length)) continue; // not a job
@@ -208,6 +267,8 @@ export function parseGitlab(files: Record<string, string>, entry = ".gitlab-ci.y
       .filter(Boolean);
     const o = origin.get(name) ?? { file: entry, line: 1 };
     const missing = missingExtends(name, doc);
+    const src = source.get(o.file);
+    const range = src ? blockOf(src, name, 0) : null;
     out.jobs.push({
       name, stage: String(j.stage ?? "test"), // GitLab's own default
       needs, needsDeclared: needsRaw !== undefined,
@@ -220,11 +281,15 @@ export function parseGitlab(files: Record<string, string>, entry = ".gitlab-ci.y
         : j.trigger.project ? String(j.trigger.project)
         : j.trigger.include ? "дочерний пайплайн" : "trigger",
       parallel: typeof j.parallel === "number" ? j.parallel : isObj(j.parallel) && isObj(j.parallel.matrix) ? undefined : Array.isArray(j.parallel?.matrix) ? j.parallel.matrix.reduce((n: number, m: any) => n + Object.values(m).reduce((p: number, v: any) => p * (Array.isArray(v) ? v.length : 1), 1), 0) : undefined,
-      file: o.file, line: o.line,
+      file: o.file, line: range?.line ?? o.line,
       extendsFrom: parents,
       missingExtends: missing.length ? missing : undefined,
       ownRules: Array.isArray(declared?.rules) && declared.rules.length > 0,
       image: typeof j.image === "string" ? j.image : j.image?.name,
+      config: j,
+      raw: src && range ? src.split("\n").slice(range.line - 1, range.endLine).join("\n") : undefined,
+      endLine: range?.endLine,
+      matrix: matrixAxes(j.parallel?.matrix),
     });
   }
   // stages a job mentions but `stages:` does not list (GitLab would fail; show them at the end)
@@ -247,6 +312,7 @@ export function parseGithub(path: string, text: string): Pipeline {
     if (!isObj(j)) continue;
     const needs = typeof j.needs === "string" ? [j.needs] : Array.isArray(j.needs) ? j.needs.map(String) : [];
     const matrix = j.strategy?.matrix;
+    const range = githubBlock(text, name);
     out.jobs.push({
       name, stage: "", needs, needsDeclared: j.needs !== undefined,
       when: "on_success", allowFailure: j["continue-on-error"] === true,
@@ -254,8 +320,12 @@ export function parseGithub(path: string, text: string): Pipeline {
       trigger: j.uses ? String(j.uses) : undefined,
       parallel: isObj(matrix) ? Object.entries(matrix).filter(([k]) => k !== "include" && k !== "exclude")
         .reduce((n, [, v]) => n * (Array.isArray(v) ? v.length : 1), 1) + (Array.isArray(matrix.include) ? matrix.include.length : 0) || undefined : undefined,
-      file: path, line: lineOf(text, name),
+      file: path, line: range?.line ?? lineOf(text, name),
       extendsFrom: [], image: typeof j["runs-on"] === "string" ? j["runs-on"] : Array.isArray(j["runs-on"]) ? j["runs-on"].join(", ") : j["runs-on"]?.labels?.join?.(", "),
+      config: j,
+      raw: range ? text.split("\n").slice(range.line - 1, range.endLine).join("\n") : undefined,
+      endLine: range?.endLine,
+      matrix: matrixAxes(matrix),
     });
   }
   // stages come from the needs graph: jobs with no unfinished dependency go in the same column
@@ -606,5 +676,21 @@ export function diffPlans(a: Planned[], b: Planned[]): { name: string; from: Sta
     const from = byName.get(p.job.name);
     if (from !== undefined && from !== p.status) out.push({ name: p.job.name, from, to: p.status });
   }
+  return out;
+}
+
+/**
+ * Two pipelines of different branches: a job can also appear or disappear together with its configuration.
+ * `from`/`to` are missing for a job that only one branch has.
+ */
+export function comparePlans(a: Planned[], b: Planned[]): { name: string; from?: Status; to?: Status }[] {
+  const before = new Map(a.map((x) => [x.job.name, x.status]));
+  const after = new Map(b.map((x) => [x.job.name, x.status]));
+  const out: { name: string; from?: Status; to?: Status }[] = [];
+  for (const p of b) {
+    const from = before.get(p.job.name);
+    if (from !== p.status) out.push({ name: p.job.name, from, to: p.status });
+  }
+  for (const p of a) if (!after.has(p.job.name)) out.push({ name: p.job.name, from: p.status });
   return out;
 }

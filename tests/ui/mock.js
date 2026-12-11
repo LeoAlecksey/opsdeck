@@ -228,6 +228,13 @@ lint:
   needs: []
   script: [make lint]
 `;
+  // main has a release job the feature branch does not: the branch comparison must see it
+  const gitlabCiMain = `${gitlabCi}
+release:
+  stage: deploy
+  needs: [deploy-prod]
+  script: [make release]
+`;
   const mainTf = `terraform {\n  required_version = ">= 1.7"\n  backend "s3" {\n    bucket = "tf-state-example"\n    key    = "infra/prod.tfstate"\n    region = "eu-central-1"\n  }\n}\n\nmodule "network" {\n  source     = "./modules/network"\n  cidr_block = var.vpc_cidr\n  zones      = ["a", "b", "c"]\n}\n\nmodule "cluster" {\n  source       = "./modules/k8s-cluster"\n  name         = "prod-eu"\n  version      = "1.31"\n  node_count   = 3\n  node_type    = "c6i.xlarge"\n  subnet_ids   = module.network.private_subnets\n\n  labels = {\n    team = "platform"\n    env  = "prod"\n  }\n}\n\noutput "kubeconfig" {\n  value     = module.cluster.kubeconfig\n  sensitive = true\n}\n`;
   const commit = (h, parents, refs, subject, ago, author = "Alex") => ({ hash: h, parents, refs, author, time: Math.floor((now - ago) / 1000), subject });
   const commits = [
@@ -376,6 +383,12 @@ lint:
     sftp_between: (a) => a.paths.length,
     sftp_mkdir: null, sftp_rename: null, sftp_delete: null,
     code_git_log: commits, code_git_branches: branches, fs_git_status: { root: proj, branch: "feature/monitoring", files: { "main.tf": "M", "helm/values-prod.yaml": "M", "outputs.tf": "A" } },
+    // CI files of another branch; main carries a release job the feature branch does not have
+    code_git_ci_files: (a) => {
+      const main = a.rev === "main" || a.rev === "origin/main";
+      const ci = main ? gitlabCiMain : gitlabCi;
+      return [{ path: ".gitlab-ci.yml", text: ci }, { path: ".gitlab/tests.yml", text: gitlabTests }];
+    },
     update_check: { available: false, version: "0.5.0", notes: "", date: "" }, releases_list: [],
     ai_status: { engine: true, model: true, running: true, installing: false, size: 5.9e9, download_size: 0, dir: "/home/demo/.local/share/opsdeck/ai", supported: true, model_title: "Мощная — Qwen3.5 9B" },
     ai_models: { selected: "qwen3.5-9b", custom_path: "", ram_total: 32 * GiB, gpu: true, gpu_supported: true, vulkan_found: true, metal: false, gpu_failed: false, ctx: 16384, ctx_options: [4096, 8192, 16384, 32768, 65536], models: [

@@ -502,6 +502,76 @@ pub async fn code_git_show(root: String, hash: String) -> Result<String, String>
     .map_err(err)?
 }
 
+#[derive(Serialize)]
+pub struct RevFile {
+    /// path relative to the project root (which may be a subfolder of the repository), with "/" on every OS
+    path: String,
+    text: String,
+}
+
+const CI_MAX_FILE: usize = 1024 * 1024;
+const CI_MAX_TOTAL: usize = 8 * 1024 * 1024;
+const CI_MAX_FILES: usize = 200;
+
+/// The YAML a pipeline can consist of: the entry file, local includes and GitHub workflows.
+fn ci_path(path: &str) -> bool {
+    (path.ends_with(".yml") || path.ends_with(".yaml"))
+        && (path == ".gitlab-ci.yml"
+            || path.starts_with(".gitlab/")
+            || path.starts_with("ci/")
+            || path.starts_with(".github/workflows/"))
+}
+
+/// A path from `git ls-tree` relative to the project root; None when it lies outside the subfolder.
+fn strip_project<'a>(full: &'a str, prefix: &str) -> Option<&'a str> {
+    if prefix.is_empty() {
+        return Some(full);
+    }
+    full.strip_prefix(prefix)?.strip_prefix('/')
+}
+
+/// CI files as they are on another branch, read with `git show <rev>:<path>`. The pipeline graph compares
+/// configurations, so `feature` against `main` must use main's own files, not the working copy. Paths are
+/// relative to `root`, which may be a subfolder of the repository (a monorepo project).
+#[tauri::command]
+pub async fn code_git_ci_files(root: String, rev: String) -> Result<Vec<RevFile>, String> {
+    if !valid_ref(&rev) {
+        return Err(format!("недопустимое имя ветки: «{rev}»"));
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = expand(&root);
+        // the project can sit in a subfolder: git lists paths from the repository root, the pipeline from the project
+        let prefix = git(&dir, &["rev-parse", "--show-prefix"])?.trim().trim_end_matches('/').to_string();
+        let at = |p: &str| if prefix.is_empty() { p.to_string() } else { format!("{prefix}/{p}") };
+        let specs = [at(".gitlab-ci.yml"), at(".gitlab"), at("ci"), at(".github/workflows")];
+        let list = git(&dir, &["ls-tree", "-r", "--name-only", &rev, "--", &specs[0], &specs[1], &specs[2], &specs[3]])?;
+        let mut out = Vec::new();
+        let mut total = 0usize;
+        for full in list.lines() {
+            if out.len() >= CI_MAX_FILES {
+                break;
+            }
+            let Some(path) = strip_project(full, &prefix) else { continue };
+            if !ci_path(path) {
+                continue;
+            }
+            // a path can vanish between ls-tree and show only if the branch moves; skip it, do not fail the whole graph
+            let Ok(text) = git(&dir, &["show", &format!("{rev}:{full}")]) else { continue };
+            if text.len() > CI_MAX_FILE {
+                continue;
+            }
+            total += text.len();
+            if total > CI_MAX_TOTAL {
+                break;
+            }
+            out.push(RevFile { path: path.to_string(), text });
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(err)?
+}
+
 /// Native "choose folder" dialog; None when cancelled.
 #[tauri::command]
 pub async fn pick_folder(app: tauri::AppHandle, start: Option<String>) -> Option<String> {
@@ -714,6 +784,27 @@ mod tests {
         assert!(!valid_ref("-D"));
         assert!(!valid_ref("a..b"));
         assert!(!valid_ref("has space"));
+    }
+
+    #[test]
+    fn ci_files_are_only_pipeline_yaml() {
+        assert!(ci_path(".gitlab-ci.yml"));
+        assert!(ci_path(".gitlab/ci/test.yml"));
+        assert!(ci_path("ci/build.yaml"));
+        assert!(ci_path(".github/workflows/ci.yml"));
+        assert!(!ci_path("README.md"));
+        assert!(!ci_path(".gitlab/README.md"));
+        assert!(!ci_path("src/main.yml"));
+        assert!(!ci_path(".github/workflows/readme.txt"));
+    }
+
+    #[test]
+    fn ci_paths_are_relative_to_the_project() {
+        assert_eq!(strip_project(".gitlab-ci.yml", ""), Some(".gitlab-ci.yml"));
+        assert_eq!(strip_project("infra/.gitlab-ci.yml", "infra"), Some(".gitlab-ci.yml"));
+        assert_eq!(strip_project("other/.gitlab-ci.yml", "infra"), None);
+        // "infra" must not eat the beginning of "infrastructure"
+        assert_eq!(strip_project("infrastructure/.gitlab-ci.yml", "infra"), None);
     }
 
     #[test]

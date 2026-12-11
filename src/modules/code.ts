@@ -42,6 +42,7 @@ import { properties } from "@codemirror/legacy-modes/mode/properties";
 import { nginx } from "@codemirror/legacy-modes/mode/nginx";
 import { parseAllDocuments } from "yaml";
 import { natCmp } from "./natsort";
+import type { Pipeline } from "./pipeline";
 
 type Entry = { name: string; dir: boolean; link: boolean; size: number };
 type Git = { root: string; branch: string; files: Record<string, string>; error?: string };
@@ -523,7 +524,7 @@ export function mountCode(root: HTMLElement) {
   }
   let openRequest = 0;
   /** Only the latest navigation may replace the preview, never a changed file. */
-  async function openFile(path: string, line?: number, pinned = false) {
+  async function openFile(path: string, line?: number, pinned = false, endLine?: number) {
     const request = ++openRequest;
     const targetGroup = currentGroup;
     let t = tabs.find((x) => x.id === path);
@@ -547,8 +548,13 @@ export function mountCode(root: HTMLElement) {
     if (pinned) pinTab(t);
     activate(t);
     if (line) {
-      const l = view.state.doc.line(Math.max(1, Math.min(line, view.state.doc.lines)));
-      view.dispatch({ selection: { anchor: l.from }, effects: EditorView.scrollIntoView(l.from, { y: "center" }) });
+      const clamp = (n: number) => Math.max(1, Math.min(n, view.state.doc.lines));
+      const from = view.state.doc.line(clamp(line));
+      const to = endLine && endLine > line ? view.state.doc.line(clamp(endLine)) : null;
+      view.dispatch({
+        selection: { anchor: from.from, head: to ? to.to : from.from },
+        effects: EditorView.scrollIntoView(from.from, { y: "center" }),
+      });
     }
   }
 
@@ -1008,27 +1014,43 @@ export function mountCode(root: HTMLElement) {
     return { kind: "github", files, workflows: Object.keys(files) };
   }
   let pipeWorkflow = "";
-  async function openPipeline() {
-    if (!project) return toast("Сначала откройте проект", "err");
-    if (!pipeEl.hidden) return closePipeline();
-    const { mountPipeline } = await import("./pipeview");
-    const { parseGitlab, parseGithub } = await import("./pipeline");
+  type LoadedPipeline = { kind: "gitlab" | "github"; files: Record<string, string>; workflows: string[]; p: Pipeline };
+  /** Read the project's CI files and parse them; shared by the first draw and «Обновить». */
+  async function loadPipeline(): Promise<LoadedPipeline | null> {
+    if (!project) { toast("Сначала откройте проект", "err"); return null; }
     const { kind, files, workflows } = await pipelineFiles();
-    if (!Object.keys(files).length) return toast("В проекте нет .gitlab-ci.yml и .github/workflows", "err");
-    pipe ??= mountPipeline(pipeEl);
+    if (!Object.keys(files).length) { toast("В проекте нет .gitlab-ci.yml и .github/workflows", "err"); return null; }
     if (kind === "github" && (!pipeWorkflow || !workflows.includes(pipeWorkflow))) pipeWorkflow = workflows[0];
+    const { parseGitlab, parseGithub } = await import("./pipeline");
     let p = kind === "gitlab" ? parseGitlab(files) : parseGithub(pipeWorkflow, files[pipeWorkflow]);
     // an include: local from a folder we did not read: fetch exactly those files and parse again
     for (let round = 0; round < 3 && kind === "gitlab"; round++) {
       const local = p.unresolved.filter((u) => !/:\/\/|: /.test(u) && /\.ya?ml$/i.test(u) && !(u in files));
       if (!local.length) break;
       await Promise.all(local.map(async (rel) => {
-        const r = await invoke<{ text: string }>("code_read", { path: join(project, rel) }).catch(() => null);
+        const r = await invoke<{ text: string }>("code_read", { path: join(project!, rel) }).catch(() => null);
         if (r) files[rel] = r.text;
       }));
       if (!local.some((rel) => rel in files)) break;
       p = parseGitlab(files);
     }
+    return { kind, files, workflows, p };
+  }
+
+  /** The same CI files at another branch: an honest comparison, not this working copy with a new name. */
+  async function pipelineAt(branch: string): Promise<Pipeline | null> {
+    if (!project) return null;
+    const entries = await invoke<{ path: string; text: string }[]>("code_git_ci_files", { root: project, rev: branch }).catch(() => null);
+    if (!entries?.length) return null;
+    const files = Object.fromEntries(entries.map((e) => [e.path, e.text]));
+    const { parseGitlab, parseGithub } = await import("./pipeline");
+    if (files[".gitlab-ci.yml"] !== undefined) return parseGitlab(files);
+    const wf = files[pipeWorkflow] !== undefined ? pipeWorkflow : Object.keys(files).find((f) => f.startsWith(".github/workflows/"));
+    return wf ? parseGithub(wf, files[wf]) : null;
+  }
+
+  async function presentPipeline(loaded: LoadedPipeline) {
+    const { kind, workflows, p } = loaded;
     // the tab, so it is clear what is open and it can be closed
     if (!pipeTab) {
       pipeTab = document.createElement("div");
@@ -1044,24 +1066,40 @@ export function mountCode(root: HTMLElement) {
     empty.hidden = true;
     $("[data-a=pipeline]").classList.add("on");
     const branches = await invoke<Branches>("code_git_branches", { root: git.root || project }).catch(() => null);
-    const names = branches ? [branches.current, ...branches.local.map((b) => b.name)].filter((v, i, a) => v && a.indexOf(v) === i) : [git.branch].filter(Boolean);
-    // several workflows: a picker above the graph
-    const picker = workflows.length > 1
-      ? `<label class="inline">Workflow <select class="pipe-wf">${workflows.map((w) => `<option value="${esc(w)}"${w === pipeWorkflow ? " selected" : ""}>${esc(w.split("/").pop()!)}</option>`).join("")}</select></label>` : "";
-    pipe.show(p, {
+    const names = branches
+      ? [...[branches.current], ...branches.local.map((b) => b.name), ...branches.remote.map((b) => b.name)].filter((v, i, a) => v && a.indexOf(v) === i)
+      : [git.branch].filter(Boolean);
+    pipe!.show(p, {
       branches: names, defaultBranch: names.includes("main") ? "main" : names.includes("master") ? "master" : names[0] ?? "main",
-      onOpen: (job) => { closePipeline(); openFile(join(project, job.file), job.line); },
+      onOpen: (job) => { closePipeline(); void openFile(join(project!, job.file), job.line, true, job.endLine); },
       onAi: (text) => window.dispatchEvent(new CustomEvent("send-to-ai", { detail: text })),
+      onRefresh: () => refreshPipeline(),
+      loadBranch: (branch) => pipelineAt(branch),
     });
+    // several workflows: a picker above the graph
     const bar = pipeEl.querySelector(".pipe-bar")!;
     bar.querySelector(".pipe-wf-l")?.remove();
-    if (picker) {
+    if (workflows.length > 1) {
       const wrap = document.createElement("span");
       wrap.className = "pipe-wf-l";
-      wrap.innerHTML = picker;
+      wrap.innerHTML = `<label class="inline">Workflow <select class="pipe-wf">${workflows.map((w) => `<option value="${esc(w)}"${w === pipeWorkflow ? " selected" : ""}>${esc(w.split("/").pop()!)}</option>`).join("")}</select></label>`;
       bar.prepend(wrap);
-      wrap.querySelector<HTMLSelectElement>(".pipe-wf")!.onchange = (e) => { pipeWorkflow = (e.target as HTMLSelectElement).value; pipeEl.hidden = true; openPipeline(); };
+      wrap.querySelector<HTMLSelectElement>(".pipe-wf")!.onchange = (e) => { pipeWorkflow = (e.target as HTMLSelectElement).value; void refreshPipeline(); };
     }
+  }
+
+  async function refreshPipeline() {
+    const loaded = await loadPipeline();
+    if (loaded && !pipeEl.hidden) await presentPipeline(loaded);
+  }
+
+  async function openPipeline() {
+    if (!project) return toast("Сначала откройте проект", "err");
+    if (!pipeEl.hidden) return closePipeline();
+    const { mountPipeline } = await import("./pipeview");
+    pipe ??= mountPipeline(pipeEl);
+    const loaded = await loadPipeline();
+    if (loaded) await presentPipeline(loaded);
   }
   $("[data-a=pipeline]").onclick = () => openPipeline();
 

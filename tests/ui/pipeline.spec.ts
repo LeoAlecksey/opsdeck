@@ -22,6 +22,7 @@ test.describe("IDE: pipeline graph", () => {
     await expect(job(page, "deploy-prod", ".manual")).toBeVisible();
     // without the list of changed files a rules:changes job is honestly "unknown"
     await expect(job(page, "docs", ".unknown")).toBeVisible();
+    await page.locator("[data-a=opts]").click();
     await page.locator(".pipe-changes").fill("docs/install.md");
     await expect(job(page, "docs", ".run")).toBeVisible();
   });
@@ -30,10 +31,13 @@ test.describe("IDE: pipeline graph", () => {
     await page.locator("[data-a=pipeline]").click();
     await page.locator(".pipe-branch").fill("feature/x");
     await expect(job(page, "deploy-prod", ".skip")).toBeVisible();
+    await page.locator("[data-a=opts]").click();
     await page.locator(".pipe-cmp").check();
     await page.locator(".pipe-branch2").fill("main");
-    await expect(page.locator(".pipe-sum")).toContainText("1 отличий");
+    // main's own CI file is read from git: its release job exists only there
+    await expect(page.locator(".pipe-sum")).toContainText("различий: 2");
     await expect(job(page, "deploy-prod")).toContainText("не запустится → вручную");
+    await expect(page.locator(".pipe-note")).toContainText("только в main: release");
   });
 
   test("a job opens where it is declared, and goes to the AI", async ({ page }) => {
@@ -43,9 +47,16 @@ test.describe("IDE: pipeline graph", () => {
     const box = page.locator(".pipe-detail");
     await expect(box).toContainText(".gitlab/tests.yml:1");
     await expect(box).toContainText("ждёт: build");
+    // the effective YAML is right there, and the card is marked as selected
+    await expect(box.locator(".pipe-yaml > pre")).toContainText("stage: test");
+    await expect(box.locator(".pipe-yaml > pre")).toContainText("image: registry.example.com/ci/base:1.4");
+    await expect(job(page, "unit", ".selected")).toBeVisible();
     await box.locator("[data-a=open]").click();
     await expect(page.locator(".code-tab", { hasText: "tests.yml" })).toBeVisible();
     await expect(page.locator(".code-pipe")).toBeHidden();
+    // the whole block is selected, not just the line with the name
+    await expect.poll(() => page.evaluate(() => window.getSelection()?.toString() ?? "")).toContain("stage: test");
+    await expect.poll(() => page.evaluate(() => window.getSelection()?.toString() ?? "")).toContain("script: [make test]");
     // «⇢ AI» sends the job with its condition and switches to the terminal, where the AI panel is
     await page.locator("[data-a=pipeline]").click();
     await job(page, "unit").click();
@@ -73,6 +84,50 @@ ota::neo:
     const box = page.locator(".pipe-detail");
     await expect(box).toContainText("extends .ota_neo_matrix");
     await expect(box).toContainText("условие задачи неизвестно");
+    await expect(box.locator(".pipe-matrix")).toContainText("OTA: a, b");
+    await expect(box.locator(".pipe-matrix")).toContainText("×6");
+  });
+
+  test("needs are clickable, stages collapse, and the search filters the cards", async ({ page }) => {
+    await page.locator("[data-a=pipeline]").click();
+    await job(page, "unit").click();
+    // a dependency in the detail panel is a link: it selects build and brings its card into view
+    await page.locator(".pipe-detail .pipe-dep", { hasText: "build" }).click();
+    await expect(page.locator(".pipe-detail-head")).toContainText("build");
+    await expect(job(page, "build", ".selected")).toBeVisible();
+    // a stage header collapses its column
+    const testStage = page.locator(".pipe-col h4").filter({ hasText: /^test/ });
+    await testStage.click();
+    await expect(job(page, "unit")).toBeHidden();
+    await testStage.click();
+    await expect(job(page, "unit")).toBeVisible();
+    // search hides everything that does not match
+    await page.locator(".pipe-find").fill("deploy");
+    await expect(job(page, "deploy-prod")).toBeVisible();
+    await expect(job(page, "unit")).toBeHidden();
+    await page.locator(".pipe-find").fill("");
+    await expect(job(page, "unit")).toBeVisible();
+    // a coloured counter works as a status filter
+    await page.locator(".pipe-stat.skip").click();
+    await expect(job(page, "deploy-prod")).toBeVisible();
+    await expect(job(page, "unit")).toBeHidden();
+    await page.locator(".pipe-reset").click();
+    await expect(job(page, "unit")).toBeVisible();
+  });
+
+  test("«Обновить» rereads the CI files without closing the graph", async ({ app, page }) => {
+    await page.locator("[data-a=pipeline]").click();
+    await expect(job(page, "unit")).toBeVisible();
+    // the file changed on disk: the refresh reads it again instead of reopening the tab
+    const ci = `stages: [test]
+nightly:
+  stage: test
+  script: [make nightly]
+`;
+    await app.override("code_read", { text: ci });
+    await page.locator(".pipe-bar [data-a=refresh]").click();
+    await expect(job(page, "nightly")).toBeVisible();
+    await expect(job(page, "unit")).toHaveCount(0);
   });
 
   test("the button is hidden in a project without CI", async ({ app, page }) => {

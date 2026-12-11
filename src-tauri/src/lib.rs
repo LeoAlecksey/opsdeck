@@ -232,6 +232,7 @@ pub fn run() {
             code::code_git_stamp,
             code::code_git_diff,
             code::code_git_show,
+            code::code_git_ci_files,
             code::code_git_branches,
             code::code_git_op,
             code::pick_folder,
