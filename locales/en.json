@@ -2443,5 +2443,11 @@
  "Исходная": "Source",
  "Целевая ветка merge request": "The branch a merge request targets",
  "целевая ветка {} не подходит под branches: {}": "target branch {} does not match branches: {}",
- "целевая ветка {} в branches-ignore": "target branch {} is in branches-ignore"
+ "целевая ветка {} в branches-ignore": "target branch {} is in branches-ignore",
+ "Метки объектов": "Object labels",
+ "Метки нод": "Node labels",
+ "Выбрать метку из кластера": "Pick a label from the cluster",
+ "Выбрать метку ноды из кластера": "Pick a node label from the cluster",
+ "поиск метки…": "search labels…",
+ "меток нет": "no labels"
 }

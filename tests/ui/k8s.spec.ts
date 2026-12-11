@@ -84,6 +84,43 @@ test.describe("kubernetes", () => {
     await expect(lf).not.toHaveClass(/\bbad\b/);
   });
 
+  // метки выбираются из того, что реально есть в кластере: подсказка вместо набранного по памяти app=api
+  test("the label picker shows the cluster labels and builds the selector", async ({ page }) => {
+    const lf = page.locator(".k8s-bar .lfilter");
+    const picks = page.locator(".k8s-bar .label-box .label-pick");
+    await picks.nth(0).click();
+    await expect(page.locator(".label-pop")).toBeVisible();
+    await expect(page.locator(".label-pop .label-group", { hasText: "app" })).toContainText("api");
+
+    await page.locator(".label-pop .label-val", { hasText: "api" }).first().click();
+    await expect(lf).toHaveValue("app=api");
+    await expect(rows(page)).toHaveCount(3);
+
+    // a second value of the same key becomes in (…), not an impossible app=api, app=worker
+    await page.locator(".label-pop .label-val", { hasText: "worker" }).click();
+    await expect(lf).toHaveValue("app in (api, worker)");
+    await expect(rows(page)).toHaveCount(5);
+    await page.locator(".label-pop .label-val", { hasText: "api" }).first().click();
+    await expect(lf).toHaveValue("app=worker");
+    await expect(rows(page)).toHaveCount(2);
+
+    await page.locator(".label-pop-q").fill("redis");
+    await expect(page.locator(".label-pop .label-group")).toHaveCount(1);
+    await expect(page.locator(".label-pop .label-val")).toHaveCount(1);
+    await page.locator(".label-pop-clear").click();
+    await expect(lf).toHaveValue("");
+    await expect(rows(page)).toHaveCount(10);
+
+    // node labels are read from nodes, not from the pods on them
+    await picks.nth(1).click();
+    await expect(page.locator(".label-pop-title")).toHaveText("Метки нод");
+    await expect(page.locator(".label-pop .label-key-name").first()).toHaveText("node-role.kubernetes.io/worker");
+    await page.locator(".label-pop .label-val", { hasText: "(пусто)" }).first().click();
+    const nf = page.locator(".k8s-bar .nfilter");
+    await expect(nf).toHaveValue("node-role.kubernetes.io/worker=");
+    await expect(rows(page)).toHaveCount(6);
+  });
+
   // из отчёта: клик по RAM расставлял узлы по гигабайтам, хотя колонка красится по доле занятого,
   // и стрелка в шапке показывала противоположное направление
   test("nodes sort by the share of capacity, and the arrow matches the order", async ({ page }) => {

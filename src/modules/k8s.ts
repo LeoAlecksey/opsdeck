@@ -13,6 +13,7 @@ import { findProblems, isSystemNs, issueForAi, runChecks, type Finding, type Iss
 import { bucketTitle, buckets, parseLogLine, type Bucket, type Level } from "./loghist";
 import { registerProvider } from "./palette";
 import { matches, parseSelector, type Term } from "./labelsel";
+import { collectLabels, findLabels, pickedValues, toggleLabel, type LabelGroup } from "./labelpick";
 import type { OpenTerminalDetail } from "./terminal";
 
 type CtxInfo = {
@@ -364,8 +365,8 @@ export function mountK8s(root: HTMLElement) {
         <span class="ro-badge" title="Изменения в этом контексте запрещены">${icon("lock", 14)} только чтение</span>
         <select class="ns-select" title="Namespace"></select>
         <input class="filter" placeholder="фильтр…" spellcheck="false" />
-        <input class="lfilter" placeholder="метки: app=api, env in (prod)" spellcheck="false" title="Фильтр по меткам, как kubectl -l: app=api · tier!=db · env in (prod,stage) · env notin (dev) · canary (есть ключ) · !canary (нет ключа); условия через запятую" />
-        <input class="nfilter" placeholder="метки ноды: pool=workers" spellcheck="false" title="Фильтр по меткам ноды для Pods и Nodes" hidden />
+        <span class="label-box"><input class="lfilter" placeholder="метки: app=api, env in (prod)" spellcheck="false" title="Фильтр по меткам, как kubectl -l: app=api · tier!=db · env in (prod,stage) · env notin (dev) · canary (есть ключ) · !canary (нет ключа); условия через запятую" /><button type="button" class="icon label-pick" title="Выбрать метку из кластера">${icon("tag", 13)}</button></span>
+        <span class="label-box" hidden><input class="nfilter" placeholder="метки ноды: pool=workers" spellcheck="false" title="Фильтр по меткам ноды для Pods и Nodes" /><button type="button" class="icon label-pick" title="Выбрать метку ноды из кластера">${icon("tag", 13)}</button></span>
         <span class="spacer"></span>
         <span class="count muted"></span>
         <button class="ghost prev-rows" hidden>←</button>
@@ -444,6 +445,10 @@ export function mountK8s(root: HTMLElement) {
   const ctxList = $(".ctx-list"), kindList = $(".kind-list"), nsSel = $<HTMLSelectElement>(".ns-select"), nsTabsEl = $(".ns-tabs");
   const lfilterIn = $<HTMLInputElement>(".lfilter");
   const nfilterIn = $<HTMLInputElement>(".nfilter");
+  const lfilterBox = lfilterIn.closest<HTMLElement>(".label-box")!;
+  const nfilterBox = nfilterIn.closest<HTMLElement>(".label-box")!;
+  const lpickBtn = lfilterBox.querySelector<HTMLButtonElement>(".label-pick")!;
+  const npickBtn = nfilterBox.querySelector<HTMLButtonElement>(".label-pick")!;
   const histBar = $(".hist-bar");
   const diagBar = $(".diag-bar"), diagSys = $<HTMLInputElement>(".diag-sys");
   const pickBar = $(".pick-bar");
@@ -474,8 +479,8 @@ export function mountK8s(root: HTMLElement) {
   let kind = KINDS.find((k) => k.id === store.get("kind")) ?? PODS;
   let items: Obj[] = [];
   let nodeLabels = new Map<string, Record<string, string>>();
-  async function loadNodeLabels(seq: number) {
-    if (kind.id !== "pods" || !ctx || !nfilterIn.value.trim()) return;
+  async function loadNodeLabels(seq: number, force = false) {
+    if (kind.id !== "pods" || !ctx || (!force && !nfilterIn.value.trim())) return;
     try {
       const nodes = await invoke<Obj[]>("k8s_list", { ctx: ref(), kind: "nodes", namespace: null });
       if (seq !== loadSeq || kind.id !== "pods") return;
@@ -485,6 +490,115 @@ export function mountK8s(root: HTMLElement) {
       // Listing pods may be allowed even when listing nodes is forbidden.
     }
   }
+
+  // ----- label picker: choose the labels that are actually in the list -----
+  type LabelTarget = "objects" | "nodes";
+  let labelPick: { input: HTMLInputElement; target: LabelTarget; anchor: HTMLButtonElement; query: string } | null = null;
+  const labelPop = document.createElement("div");
+  labelPop.className = "label-pop";
+  labelPop.hidden = true;
+  labelPop.innerHTML = `<div class="label-pop-head"><strong class="label-pop-title"></strong><span class="spacer"></span>
+    <button type="button" class="ghost label-pop-clear">Сбросить фильтр</button>
+    <button type="button" class="icon label-pop-x" title="Закрыть">${icon("close", 14)}</button></div>
+    <input type="search" class="label-pop-q" placeholder="поиск метки…" spellcheck="false" />
+    <div class="label-pop-list" data-no-i18n></div>`;
+  document.body.appendChild(labelPop);
+  const labelPopQ = labelPop.querySelector<HTMLInputElement>(".label-pop-q")!;
+  const labelPopList = labelPop.querySelector<HTMLElement>(".label-pop-list")!;
+
+  function labelGroups(target: LabelTarget): LabelGroup[] {
+    if (target !== "nodes") return collectLabels(items);
+    return collectLabels(kind.id === "nodes"
+      ? items
+      : [...nodeLabels.values()].map((labels) => ({ metadata: { labels } })));
+  }
+
+  function refreshLabelPick() {
+    if (!labelPick) return;
+    if (labelPick.target === "nodes" && nfilterBox.hidden) return closeLabelPick();
+    const all = labelGroups(labelPick.target);
+    const groups = findLabels(all, labelPick.query);
+    const scroll = labelPopList.scrollTop;
+    if (!groups.length) {
+      labelPopList.innerHTML = `<p class="muted label-pop-empty">${esc(t(all.length ? "ничего не найдено" : "меток нет"))}</p>`;
+      labelPopList.scrollTop = 0;
+      return;
+    }
+    labelPopList.innerHTML = groups.map((g) => {
+      const picked = pickedValues(labelPick!.input.value, g.key);
+      return `<div class="label-group"><div class="label-key"><span class="label-key-name" title="${esc(g.key)}">${esc(g.key)}</span><span class="label-key-n">${g.count}</span></div><div class="label-vals">${
+        g.values.map((v) => `<button type="button" class="label-val${picked.includes(v.value) ? " on" : ""}" data-key="${esc(g.key)}" data-val="${esc(v.value)}" title="${esc(`${g.key}=${v.value}`)}"><span>${v.value === "" ? esc(t("(пусто)")) : esc(v.value)}</span><span class="label-val-n">${v.count}</span></button>`).join("")
+      }</div></div>`;
+    }).join("");
+    labelPopList.scrollTop = scroll;
+  }
+
+  function placeLabelPick() {
+    if (!labelPick) return;
+    const r = labelPick.anchor.getBoundingClientRect();
+    const w = labelPop.offsetWidth, h = labelPop.offsetHeight;
+    const left = Math.max(8, Math.min(r.right - w, window.innerWidth - w - 8));
+    const top = r.bottom + 6 + h > window.innerHeight - 8 ? Math.max(8, r.top - h - 6) : r.bottom + 6;
+    labelPop.style.left = `${left}px`;
+    labelPop.style.top = `${top}px`;
+  }
+
+  function openLabelPick(input: HTMLInputElement, target: LabelTarget, anchor: HTMLButtonElement) {
+    if (labelPick?.input === input) return closeLabelPick();
+    closeLabelPick();
+    if (target === "nodes" && kind.id === "pods" && !nodeLabels.size) void loadNodeLabels(loadSeq, true);
+    labelPick = { input, target, anchor, query: "" };
+    labelPop.querySelector(".label-pop-title")!.textContent = t(target === "objects" ? "Метки объектов" : "Метки нод");
+    labelPopQ.value = "";
+    labelPop.hidden = false;
+    refreshLabelPick();
+    placeLabelPick();
+    labelPopQ.focus();
+  }
+
+  function closeLabelPick() {
+    if (!labelPick) return;
+    labelPick = null;
+    labelPop.hidden = true;
+    labelPopQ.value = "";
+  }
+
+  lpickBtn.onclick = (e) => { e.stopPropagation(); openLabelPick(lfilterIn, "objects", lpickBtn); };
+  npickBtn.onclick = (e) => { e.stopPropagation(); openLabelPick(nfilterIn, "nodes", npickBtn); };
+  labelPopQ.oninput = () => {
+    if (!labelPick) return;
+    labelPick.query = labelPopQ.value;
+    refreshLabelPick();
+  };
+  labelPop.querySelector(".label-pop-clear")!.addEventListener("click", () => {
+    if (!labelPick) return;
+    labelPick.input.value = "";
+    labelPick.query = "";
+    labelPopQ.value = "";
+    resetRowLimit();
+    render();
+    labelPopQ.focus();
+  });
+  labelPop.querySelector(".label-pop-x")!.addEventListener("click", () => closeLabelPick());
+  labelPopList.addEventListener("click", (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLElement>("[data-key]");
+    if (!b || !labelPick) return;
+    labelPick.input.value = toggleLabel(labelPick.input.value, b.dataset.key ?? "", b.dataset.val ?? "");
+    resetRowLimit();
+    render();
+    labelPopQ.focus();
+  });
+  labelPop.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { e.stopPropagation(); closeLabelPick(); }
+  });
+  document.addEventListener("pointerdown", (e) => {
+    if (!labelPick) return;
+    const t = e.target as Node;
+    if (labelPop.contains(t) || labelPick.anchor.contains(t)) return;
+    closeLabelPick();
+  });
+  window.addEventListener("resize", closeLabelPick);
+
   let sortCol = 0, sortDir = 1;
   let selected: string | null = null; // "ns/name"
   let loadSeq = 0;
@@ -1096,7 +1210,7 @@ export function mountK8s(root: HTMLElement) {
   }
 
   function render() {
-    nfilterIn.hidden = kind.id !== "pods" && kind.id !== "nodes";
+    nfilterBox.hidden = kind.id !== "pods" && kind.id !== "nodes";
     histBar.hidden = kind.source !== "history";
     diagBar.hidden = kind.source !== "issues" && kind.source !== "checks";
     const cleanPodsBtn = $("[data-act=clean-pods]");
@@ -1170,6 +1284,7 @@ export function mountK8s(root: HTMLElement) {
     nextRows.hidden = rowOffset + PAGE_SIZE >= rows.length;
     openPending();
     syncDetails();
+    refreshLabelPick();
   }
 
   /** Clicks a tab of the open drawer by its label. */
@@ -2325,7 +2440,7 @@ export function mountK8s(root: HTMLElement) {
   setInterval(() => { if (!document.hidden && !root.hidden && (kind.id === "nodes" || ++metricTick % 3 === 0)) loadMetrics(); }, 5000);
   window.addEventListener("view-shown", (e) => {
     // leaving the view: stop the live watch (it resumes on return), no reconnect loop in the background
-    if ((e as CustomEvent).detail !== "k8s") { stopWatch(); return; }
+    if ((e as CustomEvent).detail !== "k8s") { closeLabelPick(); stopWatch(); return; }
     loadContexts();
     if (ctx && !watchId && !kind.source) startWatch();
     render();

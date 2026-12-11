@@ -8,7 +8,7 @@ export type Term =
   | { op: "exists" | "missing"; key: string };
 
 /** Commas inside "( … )" belong to a set, not to the list of terms. */
-function splitTerms(s: string): string[] {
+export function splitTerms(s: string): string[] {
   const out: string[] = [];
   let depth = 0, cur = "";
   for (const ch of s) {
