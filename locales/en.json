@@ -2449,5 +2449,21 @@
  "Выбрать метку из кластера": "Pick a label from the cluster",
  "Выбрать метку ноды из кластера": "Pick a node label from the cluster",
  "поиск метки…": "search labels…",
- "меток нет": "no labels"
+ "меток нет": "no labels",
+ "Найти в файле": "Find in file",
+ "Заменить на…": "Replace with…",
+ "Заменить": "Replace",
+ "Все совпадения": "Replace all",
+ "Предыдущее совпадение (Shift+Enter)": "Previous match (Shift+Enter)",
+ "Следующее совпадение (Enter)": "Next match (Enter)",
+ "Показать замену (Ctrl+H)": "Show replace (Ctrl+H)",
+ "Скрыть замену (Ctrl+H)": "Hide replace (Ctrl+H)",
+ "Слово целиком": "Whole word",
+ "Регулярное выражение": "Regular expression",
+ "Enter — дальше · Shift+Enter — назад · Esc — закрыть": "Enter — next · Shift+Enter — previous · Esc — close",
+ "Совпадений: {}": "Matches: {}",
+ "нет совпадений": "no matches",
+ "ошибка в выражении": "bad expression",
+ "Удалить файлы ({})": "Delete files ({})",
+ "Удалить файлы ({}): {}? Корзины нет — вернуть можно только из git.{}": "Delete files ({}): {}? There is no trash — only git can bring them back.{}"
 }

@@ -15,10 +15,13 @@ import { diffContext, fileContext, projectContext } from "./aictx";
 import { attachPathLinks } from "./files";
 import { fileIcon, folderIcon } from "./fileicons";
 import { basicSetup } from "codemirror";
-import { Decoration, EditorView, keymap, runScopeHandlers, type DecorationSet } from "@codemirror/view";
+import { Decoration, EditorView, keymap, runScopeHandlers, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 import { latinKey } from "./layout";
+import { isMac } from "./mackeys";
 import { Compartment, EditorState, Prec, StateEffect, StateField, type Extension } from "@codemirror/state";
-import { openSearchPanel, selectNextOccurrence } from "@codemirror/search";
+import { SearchQuery, closeSearchPanel, findNext, findPrevious, getSearchQuery, openSearchPanel, replaceAll, replaceNext, search, selectNextOccurrence, setSearchQuery } from "@codemirror/search";
+import { countMatches } from "./findcount";
+import { rangeSelect } from "./treeselect";
 import { StreamLanguage, indentUnit } from "@codemirror/language";
 import { linter, lintGutter, type Diagnostic } from "@codemirror/lint";
 import { copyLineDown, copyLineUp, deleteLine, moveLineDown, moveLineUp, indentWithTab, redo, selectAll, toggleComment, undo } from "@codemirror/commands";
@@ -155,6 +158,161 @@ const lineRange = (view: EditorView, line: number) => {
   return { from: l.from, to: l.to };
 };
 
+/**
+ * Поиск по файлу — всплывающей карточкой в углу редактора, а не полосой, которая сдвигает код.
+ * Панель CodeMirror отвечает только за состояние запроса; вид и клавиши здесь свои.
+ */
+class FindPanel {
+  readonly dom: HTMLElement;
+  readonly top = true;
+  private readonly search: HTMLInputElement;
+  private readonly replace: HTMLInputElement;
+  private readonly replaceRow: HTMLElement;
+  private readonly toggleReplaceBtn: HTMLButtonElement;
+  private readonly count: HTMLElement;
+  private query: SearchQuery;
+  private flags: { case: boolean; word: boolean; re: boolean };
+
+  constructor(private readonly view: EditorView) {
+    this.query = getSearchQuery(view.state);
+    const dom = this.dom = document.createElement("div");
+    dom.className = "cm-search";
+    dom.setAttribute("role", "search");
+    dom.innerHTML = `
+      <div class="cf-line">
+        <span class="cf-lens">⌕</span>
+        <input class="cf-input" name="search" main-field spellcheck="false" autocomplete="off"
+          placeholder="${t("Найти в файле")}" aria-label="${t("Найти в файле")}" />
+        <span class="cf-count" aria-live="polite"></span>
+        <button type="button" class="cf-btn" data-cf="prev" title="${t("Предыдущее совпадение (Shift+Enter)")}" aria-label="${t("Предыдущее совпадение (Shift+Enter)")}">↑</button>
+        <button type="button" class="cf-btn" data-cf="next" title="${t("Следующее совпадение (Enter)")}" aria-label="${t("Следующее совпадение (Enter)")}">↓</button>
+        <button type="button" class="cf-btn" data-cf="replace-toggle" title="${t("Показать замену (Ctrl+H)")}" aria-label="${t("Показать замену (Ctrl+H)")}" aria-expanded="false">⇄</button>
+        <button type="button" class="cf-btn cf-close" data-cf="close" title="${t("Закрыть (Esc)")}" aria-label="${t("Закрыть (Esc)")}">×</button>
+      </div>
+      <div class="cf-line cf-replace" hidden>
+        <span class="cf-lens">→</span>
+        <input class="cf-input" name="replace" spellcheck="false" autocomplete="off"
+          placeholder="${t("Заменить на…")}" aria-label="${t("Заменить на…")}" />
+        <button type="button" class="cf-act" data-cf="replace-one">${t("Заменить")}</button>
+        <button type="button" class="cf-act" data-cf="replace-all">${t("Все совпадения")}</button>
+      </div>
+      <div class="cf-line cf-opts">
+        <button type="button" class="cf-opt" data-cf="case" title="${t("Учитывать регистр")}" aria-label="${t("Учитывать регистр")}">Aa</button>
+        <button type="button" class="cf-opt" data-cf="word" title="${t("Слово целиком")}" aria-label="${t("Слово целиком")}">ab|</button>
+        <button type="button" class="cf-opt" data-cf="re" title="${t("Регулярное выражение")}" aria-label="${t("Регулярное выражение")}">.*</button>
+        <span class="cf-hint">${t("Enter — дальше · Shift+Enter — назад · Esc — закрыть")}</span>
+      </div>`;
+    this.search = dom.querySelector<HTMLInputElement>("[name=search]")!;
+    this.replace = dom.querySelector<HTMLInputElement>("[name=replace]")!;
+    this.replaceRow = dom.querySelector<HTMLElement>(".cf-replace")!;
+    this.toggleReplaceBtn = dom.querySelector<HTMLButtonElement>("[data-cf=replace-toggle]")!;
+    this.count = dom.querySelector<HTMLElement>(".cf-count")!;
+    this.flags = { case: this.query.caseSensitive, word: this.query.wholeWord, re: this.query.regexp };
+    // в файле только для чтения замены нет: не показываем кнопку, которая ничего не сделает
+    this.toggleReplaceBtn.hidden = view.state.readOnly;
+    this.paintToggles();
+    this.syncCount();
+
+    dom.addEventListener("input", (e) => {
+      if (e.target === this.search || e.target === this.replace) this.commit();
+    });
+    // кнопки не должны забирать фокус из поля ввода: Enter после них продолжает поиск
+    dom.addEventListener("mousedown", (e) => {
+      if ((e.target as HTMLElement).closest("button")) e.preventDefault();
+    });
+    dom.addEventListener("click", (e) => {
+      const btn = (e.target as HTMLElement).closest<HTMLElement>("[data-cf]");
+      if (!btn) return;
+      switch (btn.dataset.cf) {
+        case "next": findNext(view); this.search.focus(); break;
+        case "prev": findPrevious(view); this.search.focus(); break;
+        case "close": closeSearchPanel(view); break;
+        case "replace-toggle": this.toggleReplace(); break;
+        case "replace-one": replaceNext(view); this.replace.focus(); break;
+        case "replace-all": replaceAll(view); this.replace.focus(); break;
+        case "case": this.flags.case = !this.flags.case; this.commit(); break;
+        case "word": this.flags.word = !this.flags.word; this.commit(); break;
+        case "re": this.flags.re = !this.flags.re; this.commit(); break;
+      }
+    });
+    dom.addEventListener("keydown", (e) => this.keydown(e));
+  }
+
+  mount() {
+    this.search.focus();
+    this.search.select();
+  }
+
+  update(u: ViewUpdate) {
+    const q = getSearchQuery(u.state);
+    if (!q.eq(this.query)) this.setQuery(q);
+    if (u.docChanged || u.selectionSet || u.transactions.length) this.syncCount();
+  }
+
+  private setQuery(q: SearchQuery) {
+    this.query = q;
+    if (this.search.value !== q.search) this.search.value = q.search;
+    if (this.replace.value !== q.replace) this.replace.value = q.replace;
+    this.flags = { case: q.caseSensitive, word: q.wholeWord, re: q.regexp };
+    this.paintToggles();
+    this.syncCount();
+  }
+
+  private commit() {
+    const q = new SearchQuery({
+      search: this.search.value,
+      replace: this.replace.value,
+      caseSensitive: this.flags.case,
+      wholeWord: this.flags.word,
+      regexp: this.flags.re,
+    });
+    this.paintToggles();
+    if (q.eq(this.query)) return;
+    this.query = q;
+    this.view.dispatch({ effects: setSearchQuery.of(q) });
+    this.syncCount();
+  }
+
+  private toggleReplace(force?: boolean) {
+    if (this.toggleReplaceBtn.hidden) return;
+    const open = force ?? this.replaceRow.hidden;
+    this.replaceRow.hidden = !open;
+    this.dom.classList.toggle("cf-replace-open", open);
+    this.toggleReplaceBtn.title = this.toggleReplaceBtn.ariaLabel = t(open ? "Скрыть замену (Ctrl+H)" : "Показать замену (Ctrl+H)");
+    this.toggleReplaceBtn.setAttribute("aria-expanded", String(open));
+    (open ? this.replace : this.search).focus();
+  }
+
+  private keydown(e: KeyboardEvent) {
+    if (runScopeHandlers(this.view, e, "search-panel")) { e.preventDefault(); return; }
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === "KeyH") { e.preventDefault(); this.toggleReplace(); return; }
+    if (e.key !== "Enter" || e.ctrlKey || e.metaKey || e.altKey) return;
+    e.preventDefault();
+    if (e.target === this.replace) { replaceNext(this.view); this.replace.focus(); return; }
+    if (e.shiftKey) findPrevious(this.view); else findNext(this.view);
+    this.search.focus();
+  }
+
+  private paintToggles() {
+    for (const key of ["case", "word", "re"] as const) {
+      const on = key === "case" ? this.flags.case : key === "word" ? this.flags.word : this.flags.re;
+      this.dom.querySelector(`[data-cf=${key}]`)!.setAttribute("aria-pressed", String(on));
+    }
+  }
+
+  private syncCount() {
+    const el = this.count;
+    el.classList.remove("bad");
+    if (!this.query.search) { el.textContent = ""; el.title = ""; return; }
+    if (!this.query.valid) { el.textContent = t("ошибка в выражении"); el.title = ""; el.classList.add("bad"); return; }
+    const c = countMatches(this.view.state, this.query);
+    if (!c.total) { el.textContent = t("нет совпадений"); el.title = ""; el.classList.add("bad"); return; }
+    const more = c.capped ? "+" : "";
+    el.textContent = `${c.index ? `${c.index}/` : ""}${c.total}${more}`;
+    el.title = t("Совпадений: {}").replace("{}", `${c.total}${more}`);
+  }
+}
+
 export function mountCode(root: HTMLElement) {
   root.classList.add("code-view");
   root.innerHTML = `
@@ -241,6 +399,9 @@ export function mountCode(root: HTMLElement) {
   let project = ls.get("opsdeck.code.root") ?? "";
   let git: Git = { root: "", branch: "", files: {} };
   const expanded = new Set<string>(JSON.parse(ls.get("opsdeck.code.expanded") ?? "[]") as string[]);
+  /** Файлы, выделенные в дереве для удаления: Del спрашивает один раз про все. */
+  const selected = new Set<string>();
+  let selAnchor: string | null = null;
   const listing = new Map<string, Entry[] | string>();
   const tabs: Tab[] = [];
   let active: Tab | null = null;
@@ -382,6 +543,7 @@ export function mountCode(root: HTMLElement) {
     else if (isTf(p)) lint.push(tfLinter, lintGutter());
     return [
       basicSetup,
+      search({ top: true, createPanel: (v) => new FindPanel(v) }),
       appearanceC.of(editorAppearance()),
       unpushedField,
       indentUnit.of("  "),
@@ -403,7 +565,8 @@ export function mountCode(root: HTMLElement) {
           const run = (cmd: (v: EditorView) => boolean) => { cmd(v); return true; };
           const done = e.code === "KeyS" && !shift ? (save(), true)
             : e.code === "KeyF" && shift ? (toggleFind(true), true)
-            : e.code === "KeyF" || e.code === "KeyH" ? run(openSearchPanel)
+            : e.code === "KeyF" ? (openFind(v), true)
+            : e.code === "KeyH" ? (openFind(v, true), true)
             : e.code === "KeyZ" && shift ? run(redo)
             : e.code === "KeyZ" ? run(undo)
             : e.code === "KeyY" ? run(redo)
@@ -455,7 +618,7 @@ export function mountCode(root: HTMLElement) {
   }
 
   // ----- tabs -----
-  function activate(t: Tab | null) {
+  function activate(t: Tab | null, focusEditor = true) {
     if (active) active.state = view.state;
     if (t && t.group !== currentGroup) focusGroup(t.group);
     active = t;
@@ -470,7 +633,7 @@ export function mountCode(root: HTMLElement) {
     if (t) {
       view.setState(t.state);
       t.btn.scrollIntoView({ block: "nearest", inline: "nearest" });
-      requestAnimationFrame(() => view.focus());
+      if (focusEditor) requestAnimationFrame(() => view.focus());
       if (t.path) revealInTree(t.path);
     }
     tfErrors = [];
@@ -524,7 +687,7 @@ export function mountCode(root: HTMLElement) {
   }
   let openRequest = 0;
   /** Only the latest navigation may replace the preview, never a changed file. */
-  async function openFile(path: string, line?: number, pinned = false, endLine?: number) {
+  async function openFile(path: string, line?: number, pinned = false, endLine?: number, keepTreeFocus = false) {
     const request = ++openRequest;
     const targetGroup = currentGroup;
     let t = tabs.find((x) => x.id === path);
@@ -546,7 +709,7 @@ export function mountCode(root: HTMLElement) {
       } catch (e) { toast(String(e), "err"); return; }
     }
     if (pinned) pinTab(t);
-    activate(t);
+    activate(t, !keepTreeFocus);
     if (line) {
       const clamp = (n: number) => Math.max(1, Math.min(n, view.state.doc.lines));
       const from = view.state.doc.line(clamp(line));
@@ -643,14 +806,34 @@ export function mountCode(root: HTMLElement) {
           <div class="ct-row ${st}" style="--depth:${depth}"><span class="tree-caret">▸</span><span class="ct-ico ct-ico-closed">${folderIcon(e.name)}</span><span class="ct-ico ct-ico-open">${folderIcon(e.name, true)}</span><span class="tree-label">${esc(e.name)}</span></div>
           <div class="ct-kids">${open ? renderDir(abs, depth + 1) : ""}</div></div>`;
       }
-      return `<div class="ct-row ct-file ${st} ${active?.path === abs ? "active" : ""}" data-f="${esc(abs)}" style="--depth:${depth}" title="${esc(abs)}">
+      return `<div class="ct-row ct-file ${st} ${active?.path === abs ? "active" : ""} ${selected.has(abs) ? "selected" : ""}" data-f="${esc(abs)}" style="--depth:${depth}" title="${esc(abs)}" aria-selected="${selected.has(abs)}">
         <span class="ct-ico">${fileIcon(e.name)}</span><span class="tree-label">${esc(e.name)}</span>${st ? `<span class="ct-st">${esc(statusOf(abs, false).trim() || "M")}</span>` : ""}</div>`;
     }).join("") || `<div class="ct-row muted" style="--depth:${depth}">пусто</div>`;
+  }
+
+  /** Файлы, которые сейчас реально видны: свёрнутые папки в диапазон Shift+клика не входят. */
+  function visibleFiles(): string[] {
+    return [...treeEl.querySelectorAll<HTMLElement>(".ct-file[data-f]")]
+      .filter((row) => !row.closest(".ct-dir:not(.open)"))
+      .map((row) => row.dataset.f!);
+  }
+
+  function paintSelection() {
+    for (const row of treeEl.querySelectorAll<HTMLElement>(".ct-file[data-f]")) {
+      const on = selected.has(row.dataset.f!);
+      row.classList.toggle("selected", on);
+      row.setAttribute("aria-selected", String(on));
+    }
   }
 
   function drawTree() {
     if (!project) { treeEl.innerHTML = `<p class="muted pad">Нажмите 📂 и укажите папку проекта, или ⌁ — взять папку из терминала.</p>`; return; }
     treeEl.innerHTML = renderDir(project, 0);
+    // после обновления дерева выделенным может оказаться уже исчезнувший файл
+    const shown = new Set([...treeEl.querySelectorAll<HTMLElement>(".ct-file[data-f]")].map((row) => row.dataset.f!));
+    for (const p of [...selected]) if (!shown.has(p)) selected.delete(p);
+    if (selAnchor && !shown.has(selAnchor)) selAnchor = null;
+    paintSelection();
   }
 
   async function loadTree() {
@@ -671,19 +854,60 @@ export function mountCode(root: HTMLElement) {
     treeEl.querySelector(`.ct-file[data-f="${CSS.escape(path)}"]`)?.classList.add("active");
   }
 
+  treeEl.tabIndex = -1;
   treeEl.addEventListener("click", async (e) => {
     const row = (e.target as HTMLElement).closest<HTMLElement>(".ct-row");
-    if (!row) return;
+    if (!row) {
+      if (selected.size) { selected.clear(); selAnchor = null; paintSelection(); }
+      return;
+    }
     const file = row.dataset.f;
-    if (file) return openFile(file);
+    if (file) {
+      // Ctrl+клик и Shift+клик выделяют, не открывая файл: иначе фокус уйдёт в редактор
+      // и Del стал бы удалять символы, а не файлы
+      if (e.ctrlKey || e.metaKey) {
+        if (selected.has(file)) selected.delete(file); else selected.add(file);
+        selAnchor = file;
+        paintSelection();
+        treeEl.focus({ preventScroll: true });
+        return;
+      }
+      if (e.shiftKey) {
+        selected.clear();
+        for (const p of rangeSelect(visibleFiles(), selAnchor, file)) selected.add(p);
+        if (!selAnchor) selAnchor = file;
+        paintSelection();
+        treeEl.focus({ preventScroll: true });
+        return;
+      }
+      selected.clear();
+      selected.add(file);
+      selAnchor = file;
+      paintSelection();
+      // одиночный клик открывает файл, но фокус остаётся в дереве: так Del сразу удаляет
+      // выделенный файл, а не символ в редакторе; двойной клик открывает и переводит фокус
+      treeEl.focus({ preventScroll: true });
+      return openFile(file, undefined, false, undefined, true);
+    }
     const dir = row.parentElement as HTMLElement;
     const p = dir.dataset.p;
     if (!p) return;
+    if (!e.ctrlKey && !e.metaKey && !e.shiftKey && selected.size) {
+      selected.clear();
+      selAnchor = null;
+      paintSelection();
+    }
     if (dir.classList.toggle("open")) {
       expanded.add(p);
       if (!listing.has(p)) await readDir(p);
       dir.querySelector<HTMLElement>(":scope > .ct-kids")!.innerHTML = renderDir(p, Number(getComputedStyle(row).getPropertyValue("--depth")) + 1);
-    } else expanded.delete(p);
+    } else {
+      expanded.delete(p);
+      // у свёрнутой папки ничего не видно — нечего и удалять по Del
+      for (const x of [...selected]) if (within(x, p)) selected.delete(x);
+      if (selAnchor && within(selAnchor, p)) selAnchor = null;
+      paintSelection();
+    }
     ls.set("opsdeck.code.expanded", JSON.stringify([...expanded]));
   });
 
@@ -735,6 +959,8 @@ export function mountCode(root: HTMLElement) {
     try { localStorage.removeItem(stateKey(p)); } catch { /* ignore */ }
     if (p !== project) { drawProjects(); return; }
     project = ""; // the closed project must not have its state written back
+    selected.clear();
+    selAnchor = null;
     dropTabs();
     const next = open[0];
     drawProjects();
@@ -767,6 +993,8 @@ export function mountCode(root: HTMLElement) {
       dropTabs();
     }
     expanded.clear();
+    selected.clear();
+    selAnchor = null;
     ls.set("opsdeck.code.root", project);
     if (!open.includes(project)) open.push(project);
     ls.set("opsdeck.code.projects", JSON.stringify(open));
@@ -854,6 +1082,8 @@ export function mountCode(root: HTMLElement) {
     }
     for (const d of [...expanded]) if (within(d, from)) { expanded.delete(d); expanded.add(to + d.slice(from.length)); }
     ls.set("opsdeck.code.expanded", JSON.stringify([...expanded]));
+    for (const p of [...selected]) if (within(p, from)) { selected.delete(p); selected.add(to + p.slice(from.length)); }
+    if (selAnchor && within(selAnchor, from)) selAnchor = to + selAnchor.slice(from.length);
     activate(active);
   }
 
@@ -883,24 +1113,62 @@ export function mountCode(root: HTMLElement) {
     } catch (e) { toast(String(e), "err"); }
   }
 
+  /** Убирает вкладки и выделение под удалёнными путями, не трогая соседние файлы. */
+  function forgetTabs(paths: string[]) {
+    for (const t of tabs.filter((x) => x.path && paths.some((p) => within(x.path!, p)))) {
+      const i = tabs.indexOf(t);
+      tabs.splice(i, 1);
+      t.btn.remove();
+      if (active === t) active = null;
+    }
+    if (clip && paths.some((p) => within(clip!.path, p))) clip = null;
+    for (const p of [...selected]) if (paths.some((d) => within(p, d))) selected.delete(p);
+    if (selAnchor && paths.some((d) => within(selAnchor!, d))) selAnchor = null;
+    if (!active) activate(tabs[tabs.length - 1] ?? null); else activate(active);
+  }
+
+  /** Удаление нескольких файлов: один вопрос и одна перезагрузка дерева на всю пачку. */
+  async function deleteFiles(paths: string[]) {
+    const files = [...new Set(paths)];
+    if (!files.length) return;
+    const unsaved = tabs.filter((t) => t.path && files.some((p) => within(t.path!, p)) && isDirty(t)).length;
+    const names = files.map(base);
+    const shown = names.slice(0, 4).join(", ") + (names.length > 4 ? ` и ещё ${names.length - 4}` : "");
+    const notes = unsaved ? ` Несохранённых вкладок: ${unsaved}.` : "";
+    const msg = files.length === 1
+      ? `Удалить файл «${shown}»? Корзины нет — вернуть можно только из git.${notes}`
+      : `Удалить файлы (${files.length}): ${shown}? Корзины нет — вернуть можно только из git.${notes}`;
+    if ((await ask(files.length === 1 ? "Удалить файл" : `Удалить файлы (${files.length})`, msg, { ok: "Удалить", danger: true })) === null) return;
+    const results = await Promise.allSettled(files.map((path) => invoke("code_delete", { root: project, path })));
+    const done = files.filter((_, i) => results[i].status === "fulfilled");
+    const failed = files.filter((_, i) => results[i].status === "rejected");
+    if (done.length) {
+      forgetTabs(done);
+      listing.clear();
+      await loadTree();
+    }
+    if (failed.length) toast(`Не удалось удалить: ${failed.map(base).join(", ")}`, "err");
+  }
+
   async function deleteEntry(path: string, isDir: boolean) {
     const unsaved = tabs.filter((t) => t.path && within(t.path, path) && isDirty(t)).length;
     const msg = `Удалить ${isDir ? "папку" : "файл"} «${base(path)}»${isDir ? " со всем содержимым" : ""}? Корзины нет — вернуть можно только из git.${unsaved ? ` Несохранённых вкладок: ${unsaved}.` : ""}`;
     if ((await ask(isDir ? "Удалить папку" : "Удалить файл", msg, { ok: "Удалить", danger: true })) === null) return;
     try {
       await invoke("code_delete", { root: project, path });
-      for (const t of tabs.filter((x) => x.path && within(x.path, path))) {
-        const i = tabs.indexOf(t);
-        tabs.splice(i, 1);
-        t.btn.remove();
-        if (active === t) active = null;
-      }
-      if (clip && within(clip.path, path)) clip = null;
-      if (!active) activate(tabs[tabs.length - 1] ?? null); else activate(active);
+      forgetTabs([path]);
       listing.clear();
       await loadTree();
     } catch (e) { toast(String(e), "err"); }
   }
+
+  treeEl.addEventListener("keydown", (e) => {
+    // на Mac клавиша с надписью delete — это Backspace; Forward Delete там Fn+Backspace
+    const del = e.key === "Delete" || (isMac() && e.key === "Backspace");
+    if (!del || e.altKey || e.ctrlKey || e.metaKey || !selected.size) return;
+    e.preventDefault();
+    void deleteFiles([...selected]);
+  });
 
   treeEl.addEventListener("contextmenu", (e) => {
     if (!project) return;
@@ -910,6 +1178,13 @@ export function mountCode(root: HTMLElement) {
     const dirPath = row && !file ? row.parentElement?.dataset.p ?? null : null;
     const target = file ?? dirPath;
     const into = dirPath ?? (file ? dirOf(file) : project);
+    // правый клик по файлу вне выделения выбирает его; по выделенному — оставляет всю пачку
+    if (file && !selected.has(file)) {
+      selected.clear();
+      selected.add(file);
+      selAnchor = file;
+      paintSelection();
+    }
     const items: [string, () => void, boolean?][] = [];
     if (file) items.push(["Открыть", () => openFile(file)]);
     items.push(["＋ Новый файл или папка…", () => newEntry(into)]);
@@ -918,12 +1193,25 @@ export function mountCode(root: HTMLElement) {
       items.push(["Копировать", () => { clip = { path: target }; toast(`Скопировано: ${base(target)} — «Вставить» в нужной папке`); }]);
     }
     if (clip) items.push([`Вставить «${base(clip.path)}»`, () => pasteInto(into)]);
-    if (target) items.push([file ? "Удалить файл" : "Удалить папку", () => deleteEntry(target, !file), true]);
+    if (file) {
+      const all = [...selected];
+      items.push([all.length > 1 ? `Удалить файлы (${all.length})` : "Удалить файл", () => deleteFiles(all), true]);
+    } else if (target) items.push(["Удалить папку", () => deleteEntry(target, true), true]);
     popupMenu({ left: e.clientX, top: e.clientY, bottom: e.clientY }, items);
   });
   $("[data-a=fmt]").onclick = () => fmt();
 
   // ----- search across the project: results grouped by file, a click opens the line -----
+  /** Поиск в открытом файле: Ctrl+F — найти, Ctrl+H — сразу с заменой. */
+  function openFind(v: EditorView, replace = false) {
+    openSearchPanel(v);
+    if (!replace) return;
+    const panel = v.dom.querySelector<HTMLElement>(".cm-search");
+    if (!panel) return;
+    if (panel.classList.contains("cf-replace-open")) panel.querySelector<HTMLInputElement>("[name=replace]")?.focus();
+    else panel.querySelector<HTMLButtonElement>("[data-cf=replace-toggle]")?.click();
+  }
+
   type Hit = { path: string; line: number; text: string };
   const findBox = $(".code-find"), findIn = $<HTMLInputElement>(".cf-q"), findHits = $(".cf-hits"), findState = $(".cf-state");
   const findRe = $<HTMLInputElement>(".cf-re"), findCase = $<HTMLInputElement>(".cf-case");
@@ -1512,14 +1800,16 @@ export function mountCode(root: HTMLElement) {
     else if (active) closeTab(active);
   }, true);
 
-  // Ctrl+F with the focus outside the editor (the tree, an empty tab bar): search in the open file
+  // Ctrl+F / Ctrl+H with the focus outside the editor (the tree, an empty tab bar): search in the open file.
+  // Ctrl+S saves there too: the click on a file keeps the focus in the tree on purpose (Del deletes it).
   window.addEventListener("keydown", (e) => {
-    if (root.hidden || !active || !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.code !== "KeyF") return;
+    if (root.hidden || !active || !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
+    if (e.code !== "KeyF" && e.code !== "KeyH" && e.code !== "KeyS") return;
     const t = e.target as HTMLElement;
     if (view.dom.contains(t) || t.closest("input, textarea, select, .code-console, dialog")) return;
     e.preventDefault();
-    openSearchPanel(view);
-    view.focus();
+    if (e.code === "KeyS") void save();
+    else openFind(view, e.code === "KeyH");
   });
   // Ctrl+` (the key left of 1 on any layout) toggles the console while the IDE is shown
   window.addEventListener("keydown", (e) => {

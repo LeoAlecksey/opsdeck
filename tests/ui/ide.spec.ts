@@ -60,6 +60,51 @@ test.describe("IDE tree: rename, copy, delete", () => {
     expect((await app.called("code_delete")).args).toEqual({ root: PROJ, path: `${PROJ}/outputs.tf` });
     await expect(page.locator(".code-tab", { hasText: "outputs.tf" })).toHaveCount(0);
   });
+
+  test("a normal click keeps the tree focused, so Del deletes the file", async ({ app, page }) => {
+    await openProject(app, page);
+    await page.locator('.ct-file[data-f$="/outputs.tf"]').click();
+    await expect(page.locator(".code-tab", { hasText: "outputs.tf" })).toBeVisible();
+    await page.keyboard.press("Delete");
+    await expect(page.locator("dialog.ask")).toContainText("Удалить файл");
+    await page.locator("dialog.ask button[value=ok]").click();
+    expect((await app.called("code_delete")).args).toEqual({ root: PROJ, path: `${PROJ}/outputs.tf` });
+    await expect(page.locator(".code-tab", { hasText: "outputs.tf" })).toHaveCount(0);
+  });
+
+  test("Ctrl+click selects files without opening them, Del deletes the whole set", async ({ app, page }) => {
+    await openProject(app, page);
+    const outputs = page.locator('.ct-file[data-f$="/outputs.tf"]');
+    const vars = page.locator('.ct-file[data-f$="/variables.tf"]');
+    await outputs.click({ modifiers: ["Control"] });
+    await vars.click({ modifiers: ["Control"] });
+    await expect(outputs).toHaveClass(/selected/);
+    await expect(vars).toHaveClass(/selected/);
+    await expect(page.locator(".code-tab")).toHaveCount(0);
+    await page.keyboard.press("Delete");
+    await expect(page.locator("dialog.ask")).toContainText("Удалить файлы (2)");
+    await expect(page.locator("dialog.ask")).toContainText("outputs.tf");
+    await expect(page.locator("dialog.ask")).toContainText("variables.tf");
+    await page.locator("dialog.ask button[value=ok]").click();
+    await expect.poll(async () => (await app.calls("code_delete")).map((c: any) => c.args.path).sort())
+      .toEqual([`${PROJ}/outputs.tf`, `${PROJ}/variables.tf`]);
+  });
+
+  test("Shift+click takes the range from the clicked file, right-click deletes it", async ({ app, page }) => {
+    await openProject(app, page);
+    const outputs = page.locator('.ct-file[data-f$="/outputs.tf"]');
+    const vars = page.locator('.ct-file[data-f$="/variables.tf"]');
+    await vars.click(); // обычный клик — опора диапазона, файл открывается
+    await outputs.click({ modifiers: ["Shift"] });
+    await expect(vars).toHaveClass(/selected/);
+    await expect(outputs).toHaveClass(/selected/);
+    await outputs.click({ button: "right" });
+    await page.locator(".ctx-item", { hasText: "Удалить файлы (2)" }).click();
+    await expect(page.locator("dialog.ask")).toContainText("Удалить файлы (2)");
+    await page.locator("dialog.ask button[value=ok]").click();
+    await expect.poll(async () => (await app.calls("code_delete")).map((c: any) => c.args.path).sort())
+      .toEqual([`${PROJ}/outputs.tf`, `${PROJ}/variables.tf`]);
+  });
 });
 
 test.describe("IDE: lines not pushed yet", () => {
@@ -106,6 +151,41 @@ test.describe("IDE keys on the Russian layout", () => {
     await page.locator(".ct-dir[data-p$='/helm'] > .ct-row").click();
     await page.keyboard.press("Control+KeyF");
     await expect(page.locator(".cm-search")).toBeVisible();
+    // поле поиска получает фокус: печатать можно сразу, не кликая в него
+    await page.keyboard.type("cluster");
+    await expect(page.locator(".cm-search input[name=search]")).toHaveValue("cluster");
+  });
+});
+
+test.describe("IDE: in-file search popup", () => {
+  test("a popup with a match counter, Enter navigation and Ctrl+H replace", async ({ app, page }) => {
+    await openProject(app, page);
+    await page.evaluate((p) => window.dispatchEvent(new CustomEvent("open-in-code", { detail: { path: p + "/main.tf" } })), PROJ);
+    await expect(page.locator(".cm-content")).toContainText('module "cluster"');
+    await page.locator(".cm-content").click();
+    await page.keyboard.press("Control+Home");
+    await page.keyboard.press("Control+KeyF");
+    const panel = page.locator(".cm-search");
+    await expect(panel).toBeVisible();
+    const input = panel.locator("input[name=search]");
+    await expect(input).toBeFocused();
+    await input.fill("cluster");
+    await expect(panel.locator(".cf-count")).toHaveText("3");
+    await page.keyboard.press("Enter");
+    await expect(panel.locator(".cf-count")).toHaveText("1/3");
+    await page.keyboard.press("Enter");
+    await expect(panel.locator(".cf-count")).toHaveText("2/3");
+    await page.keyboard.press("Escape");
+    await expect(panel).toBeHidden();
+
+    await page.keyboard.press("Control+KeyH");
+    await expect(panel).toBeVisible();
+    await expect(panel.locator(".cf-replace")).toBeVisible();
+    await expect(panel.locator("input[name=replace]")).toBeFocused();
+    const re = panel.locator("[data-cf=re]");
+    await expect(re).toHaveAttribute("aria-pressed", "false");
+    await re.click();
+    await expect(re).toHaveAttribute("aria-pressed", "true");
   });
 });
 

@@ -953,10 +953,13 @@ dialog .form-ok { margin: 0; font-size: 12px; color: var(--success); }
 .code-proj { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .code-recent { margin: 0 10px 8px; }
 .code-tree { flex: 1; overflow: auto; font-size: 13px; padding-bottom: 12px; }
-.ct-row { --depth: 0; display: flex; align-items: center; gap: 6px; padding: 2px 10px 2px calc(10px + var(--depth) * 14px); white-space: nowrap; cursor: pointer; }
+.code-tree:focus { outline: none; }
+.ct-row { --depth: 0; display: flex; align-items: center; gap: 6px; padding: 2px 10px 2px calc(10px + var(--depth) * 14px); white-space: nowrap; cursor: pointer; user-select: none; }
 .ct-file { padding-left: calc(26px + var(--depth) * 14px); }
 .ct-row:hover { background: var(--panel-2); }
 .ct-file.active { background: var(--panel-2); color: var(--accent); box-shadow: inset 2px 0 0 var(--accent); }
+.ct-file.selected { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.ct-file.selected.active { background: color-mix(in srgb, var(--accent) 20%, transparent); }
 .ct-dir.open > .ct-row .tree-caret { transform: rotate(90deg); }
 .ct-dir:not(.open) > .ct-kids { display: none; }
 .ct-row.mod, .cg-file.mod { color: var(--warning); }
@@ -973,6 +976,41 @@ dialog .form-ok { margin: 0; font-size: 12px; color: var(--success); }
 .code-tab.dirty:hover .x { display: inline; }
 .code-tab.dirty:hover .dot { display: none; }
 .code-editor { flex: 1; min-height: 0; overflow: hidden; }
+/* поиск по файлу: всплывающая карточка поверх редактора, а не полоса, сдвигающая код */
+.code-editor .cm-panels.cm-panels-top {
+  position: absolute; top: 8px; right: 12px; left: auto; bottom: auto;
+  width: min(590px, calc(100% - 24px)); z-index: 30;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+  box-shadow: 0 14px 38px rgba(0, 0, 0, .38); overflow: hidden;
+}
+.code-editor .cm-panels.cm-panels-top .cm-panel.cm-search {
+  display: flex; flex-direction: column; gap: 5px; padding: 8px 10px;
+  position: static; background: var(--panel); color: var(--text);
+}
+.cf-line { display: flex; align-items: center; gap: 4px; }
+.cf-lens { flex: none; width: 18px; text-align: center; color: var(--muted); font-size: 14px; }
+.cf-input { flex: 1; min-width: 0; height: 28px; padding: 0 8px; font-size: 13px;
+  background: var(--bg); border: 1px solid var(--border); border-radius: 6px; }
+.cf-input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.cf-count { flex: none; min-width: 40px; text-align: center; font-size: 11.5px; color: var(--muted); }
+.cf-count.bad { color: var(--danger); }
+.cf-btn, .cf-opt, .cf-act { height: 28px; }
+.cf-btn { width: 28px; padding: 0; color: var(--muted); background: transparent; border-color: transparent; font-size: 14px; }
+.cf-btn:hover:not(:disabled) { color: var(--text); background: var(--panel-2); border-color: transparent; }
+.cf-btn:active:not(:disabled) { transform: none; }
+.cf-close { font-size: 17px; }
+.cf-opt { min-width: 32px; padding: 0 7px; font: 600 12px/1 "JetBrains Mono", monospace;
+  color: var(--muted); background: transparent; border-color: transparent; }
+.cf-opt:hover:not(:disabled) { color: var(--text); background: var(--panel-2); border-color: transparent; }
+.cf-opt[aria-pressed="true"] { color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); }
+.cf-opts { margin-top: 1px; }
+.cf-hint { margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--muted); opacity: .8; }
+.cf-act { color: var(--text); background: var(--panel-2); border: 1px solid var(--border); }
+.cf-replace[hidden] { display: none; }
+/* подсветка совпадений в цвет темы, а не жёлтым по умолчанию */
+.code-editor .cm-searchMatch { background: color-mix(in srgb, var(--warning) 35%, transparent); }
+.code-editor .cm-searchMatch-selected { background: color-mix(in srgb, var(--accent) 45%, transparent); }
 /* the pipeline graph */
 .code-pipe { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--bg); }
 .pipe-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 8px 12px; border-bottom: 1px solid var(--border); font-size: 12.5px; }
