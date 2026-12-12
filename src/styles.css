@@ -1009,8 +1009,11 @@ dialog .form-ok { margin: 0; font-size: 12px; color: var(--success); }
 .cf-act { color: var(--text); background: var(--panel-2); border: 1px solid var(--border); }
 .cf-replace[hidden] { display: none; }
 /* подсветка совпадений в цвет темы, а не жёлтым по умолчанию */
-.code-editor .cm-searchMatch { background: color-mix(in srgb, var(--warning) 35%, transparent); }
-.code-editor .cm-searchMatch-selected { background: color-mix(in srgb, var(--accent) 45%, transparent); }
+.code-editor .cm-scroller .cm-searchMatch { background: color-mix(in srgb, var(--warning) 35%, transparent); }
+.code-editor .cm-scroller .cm-searchMatch-selected { background: color-mix(in srgb, var(--accent) 45%, transparent); }
+/* остальные вхождения выделенного текста: видно, что можно менять всё сразу (Ctrl+Shift+L) */
+.code-editor .cm-scroller .cm-selectionMatch { background: color-mix(in srgb, var(--accent) 22%, transparent); border-radius: 2px; }
+.code-editor .cm-scroller .cm-selectionMatch-main { background: color-mix(in srgb, var(--accent) 30%, transparent); }
 /* the pipeline graph */
 .code-pipe { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--bg); }
 .pipe-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 8px 12px; border-bottom: 1px solid var(--border); font-size: 12.5px; }

@@ -19,7 +19,7 @@ import { Decoration, EditorView, keymap, runScopeHandlers, type DecorationSet, t
 import { latinKey } from "./layout";
 import { isMac } from "./mackeys";
 import { Compartment, EditorState, Prec, StateEffect, StateField, type Extension } from "@codemirror/state";
-import { SearchQuery, closeSearchPanel, findNext, findPrevious, getSearchQuery, openSearchPanel, replaceAll, replaceNext, search, selectNextOccurrence, setSearchQuery } from "@codemirror/search";
+import { SearchQuery, closeSearchPanel, findNext, findPrevious, getSearchQuery, openSearchPanel, replaceAll, replaceNext, search, selectNextOccurrence, selectSelectionMatches, setSearchQuery } from "@codemirror/search";
 import { countMatches } from "./findcount";
 import { rangeSelect } from "./treeselect";
 import { StreamLanguage, indentUnit } from "@codemirror/language";
@@ -535,6 +535,25 @@ export function mountCode(root: HTMLElement) {
     return runScopeHandlers(v, latin, "editor");
   }
 
+  /**
+   * Выделяет все вхождения выделенного текста (или слова под курсором), чтобы одним
+   * набором править сразу все места — как Ctrl+Shift+L в VS Code.
+   */
+  function selectAllOccurrences(v: EditorView): boolean {
+    const sel = v.state.selection;
+    if (sel.ranges.length > 1) {
+      // после Ctrl+D несколько мест уже выделены: сворачиваемся к главному и берём все его вхождения
+      const text = v.state.sliceDoc(sel.main.from, sel.main.to);
+      if (!text || sel.ranges.some((r) => v.state.sliceDoc(r.from, r.to) !== text)) return false;
+      v.dispatch({ selection: { anchor: sel.main.from, head: sel.main.to } });
+    } else if (sel.main.empty) {
+      const word = v.state.wordAt(sel.main.head);
+      if (!word) return false;
+      v.dispatch({ selection: { anchor: word.from, head: word.to } });
+    }
+    return selectSelectionMatches(v);
+  }
+
   function extensionsFor(t: { path: string | null; readonly: boolean; lang: Extension }): Extension[] {
     const lint: Extension[] = [];
     const p = t.path ?? "";
@@ -572,6 +591,7 @@ export function mountCode(root: HTMLElement) {
             : e.code === "KeyY" ? run(redo)
             : e.code === "KeyA" ? run(selectAll)
             : e.code === "KeyD" ? run(selectNextOccurrence)
+            : e.code === "KeyL" && shift ? run(selectAllOccurrences)
             : e.code === "Slash" ? run(toggleComment)
             : onLayout(e, v);
           if (!done) return false;

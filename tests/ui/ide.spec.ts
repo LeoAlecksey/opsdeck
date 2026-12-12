@@ -189,6 +189,52 @@ test.describe("IDE: in-file search popup", () => {
   });
 });
 
+test.describe("IDE: all occurrences", () => {
+  test("selected text highlights the other matches and Ctrl+Shift+L edits them all", async ({ app, page }) => {
+    await openProject(app, page);
+    await page.evaluate((p) => window.dispatchEvent(new CustomEvent("open-in-code", { detail: { path: p + "/main.tf" } })), PROJ);
+    const content = page.locator(".cm-content");
+    await expect(content).toContainText('module "cluster"');
+    await content.click();
+    await page.keyboard.press("Control+Home");
+    await page.keyboard.press("Control+KeyF");
+    await page.locator(".cm-search input[name=search]").fill("cluster");
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Escape");
+    // ещё два вхождения подсвечены, пока выделено первое
+    await expect(page.locator(".cm-selectionMatch")).toHaveCount(2);
+    await page.keyboard.press("Control+Shift+KeyL");
+    await page.keyboard.type("pool");
+    await expect(content).toContainText('module "pool"');
+    await expect(content).toContainText("./modules/k8s-pool");
+    await expect(content).toContainText("module.pool.kubeconfig");
+    await expect(content).not.toContainText("cluster");
+  });
+
+  test("the shortcut works on the Russian layout and from a cursor inside a word", async ({ app, page }) => {
+    await openProject(app, page);
+    await page.evaluate((p) => window.dispatchEvent(new CustomEvent("open-in-code", { detail: { path: p + "/main.tf" } })), PROJ);
+    const content = page.locator(".cm-content");
+    await expect(content).toContainText('module "cluster"');
+    await content.click();
+    await page.keyboard.press("Control+Home");
+    await page.keyboard.press("Control+KeyF");
+    await page.locator(".cm-search input[name=search]").fill("cluster");
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Escape");
+    // стрелка сворачивает выделение в курсор внутри слова — Ctrl+Shift+L должен взять слово целиком
+    await page.keyboard.press("ArrowLeft");
+    await content.evaluate((el) => el.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "Д", code: "KeyL", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true,
+    })));
+    await page.keyboard.type("pool");
+    await expect(content).toContainText('module "pool"');
+    await expect(content).toContainText("./modules/k8s-pool");
+    await expect(content).toContainText("module.pool.kubeconfig");
+    await expect(content).not.toContainText("cluster");
+  });
+});
+
 test.describe("IDE console follows the project", () => {
   test("opening another folder types cd into the idle shell", async ({ app, page }) => {
     await openProject(app, page);
