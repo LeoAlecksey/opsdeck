@@ -77,7 +77,7 @@ function readRust() {
       structs.set(m[2], list);
     }
 
-    const commandRe = /#\[tauri::command[^\]]*\](?:\s|\/\/[^\n]*)*(?:pub\s+)?(?:async\s+)?fn\s+([a-z0-9_]+)\s*\(([\s\S]*?)\)\s*(?:->\s*([^{]+))?\{/g;
+    const commandRe = /#\[tauri::command[^\]]*\](?:[ \t]*\/\/[^\n]*\r?\n|[ \t]*\r?\n)*[ \t]*(?:pub\s+)?(?:async\s+)?fn\s+([a-z0-9_]+)\s*\(([\s\S]*?)\)\s*(?:->\s*([^{]+))?\{/g;
     for (const m of src.matchAll(commandRe)) {
       const params: RustParam[] = [];
       const parts: string[] = [];

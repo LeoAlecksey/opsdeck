@@ -17,7 +17,7 @@ function files(dir: string, ext: string): string[] {
 
 function rustCommands(): Set<string> {
   // the attribute may be followed by a comment before the signature (clip_read explains itself)
-  const command = /#\[tauri::command[^\]]*\](?:\s|\/\/[^\n]*)*(?:pub\s+)?(?:async\s+)?fn\s+([a-z0-9_]+)/g;
+  const command = /#\[tauri::command[^\]]*\](?:[ \t]*\/\/[^\n]*\r?\n|[ \t]*\r?\n)*[ \t]*(?:pub\s+)?(?:async\s+)?fn\s+([a-z0-9_]+)/g;
   const found = new Set<string>();
   for (const file of files(root("src-tauri/src"), ".rs")) {
     for (const m of readFileSync(file, "utf8").matchAll(command)) found.add(m[1]);
