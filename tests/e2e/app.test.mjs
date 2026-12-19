@@ -96,6 +96,11 @@ describe("OpsDeck (real app)", () => {
     await (await b.$('.modules-pop input[data-mod="net"]')).click();
     await b.keys(["Escape"]);
     await (await view("net")).click();
+    // The network module loads on first use. A completed click doesn't imply a mounted form.
+    await until(() => b.execute(() => {
+      const pane = document.querySelector("[data-pane=tools]");
+      return !!(pane?.querySelector("[name=target]") && pane.querySelector("[name=count]"));
+    }), "the network tools ping form");
     // set the fields directly: typing into number inputs is unreliable in WebKitWebDriver
     await b.execute(() => {
       const set = (name, v) => {
