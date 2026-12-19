@@ -14,6 +14,7 @@ mod sftp;
 mod diag;
 mod editor;
 mod embed;
+mod events;
 mod i18n;
 mod ide;
 mod k8s;
@@ -82,6 +83,7 @@ pub fn run() {
         .manage(k8s::K8sState::default())
         .manage(keepass::KeepassState::default())
         .manage(dbtunnel::TunnelState::default())
+        .manage(db::DbState::default())
         .manage(passbolt::PassboltState::default())
         .manage(ide::IdeState::default())
         .manage(alerts::AlertsState::default())
@@ -112,7 +114,7 @@ pub fn run() {
             tauri::async_runtime::spawn(async move {
                 if let Err(e) = alerts::restart(&handle).await {
                     log::error!("alerts: {e}");
-                    let _ = tauri::Emitter::emit(&handle, "alerts-error", e);
+                    let _ = tauri::Emitter::emit(&handle, events::ALERTS_ERROR, e);
                 }
             });
             Ok(())
@@ -128,6 +130,7 @@ pub fn run() {
             diag::logs_open,
             diag::logs_tail,
             diag::logs_path,
+            diag::logs_info,
             pty::pty_record_start,
             pty::pty_record_stop,
             pty::pty_records_open,
@@ -181,6 +184,7 @@ pub fn run() {
             k8s::k8s_helm_releases,
             k8s::k8s_helm_release,
             k8s::k8s_argo_action,
+            k8s::k8s_external_secret_sync,
             k8s::k8s_crds,
             k8s::k8s_object_events,
             profile::profiles_list,
@@ -419,7 +423,7 @@ mod tests {
         assert_async!(crate::connectors::connectors_list);
         assert_async!(crate::connectors::connector_save, crate::connectors::Connector, Option<String>, Option<String>);
         assert_async!(crate::db::db_list);
-        assert_async!(crate::db::db_save, crate::db::DbProfile, Option<String>);
+        assert_async!(crate::db::db_save, tauri::State<'static, crate::db::DbState>, crate::db::DbProfile, Option<String>);
         assert_async!(crate::ai::ai_remove, AppHandle);
         assert_async!(crate::ai::ai_remove_model, AppHandle, String);
         assert_async!(crate::ai::ai_set_ctx, AppHandle, u32);

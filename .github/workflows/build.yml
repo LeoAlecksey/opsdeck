@@ -318,7 +318,9 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           command -v unsquashfs >/dev/null || { sudo apt-get update && sudo apt-get install -y squashfs-tools; }
-          scripts/check-appimage.sh $(find src-tauri/target -path '*/bundle/appimage/*.AppImage')
+          # Match the uploaded artifacts only. Tauri also puts build tools under appimage/tools/.
+          shopt -s failglob
+          scripts/check-appimage.sh src-tauri/target/release/bundle/appimage/*.AppImage
 
       # The Visual C++ runtime is linked into the exe (tauri-build: staticVCRuntime, on by default), so
       # OpsDeck starts on a machine without the VC++ Redistributable. The Universal CRT (api-ms-win-crt-*)

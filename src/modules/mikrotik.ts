@@ -1,6 +1,6 @@
 import { helpBtn } from "./help-btn";
 import { icon } from "./icons";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./ipc";
 import { kpEntries, kpStatus, pickEntry } from "./keepass";
 import { pbTitles, pickEntry as pickPassbolt } from "./passbolt";
 import { pickEntry as pickGopass } from "./gopass";
@@ -8,6 +8,7 @@ import { ask, esc, toast } from "./ui";
 import { t } from "../i18n";
 import { registerProvider } from "./palette";
 import { natCmp } from "./natsort";
+import { newLife } from "./life";
 
 type Device = {
   id: string; name: string; host: string; group: string; username: string;
@@ -17,6 +18,7 @@ type Device = {
 const AUTH: Record<string, string> = { keepass: "из KeePass", passbolt: "из Passbolt", gopass: "из gopass", password: "пароль (keyring)", none: "без пароля" };
 
 export function mountMikrotik(root: HTMLElement) {
+  const life = newLife();
   root.innerHTML = `
     <div class="page">
       <div class="page-head">
@@ -202,7 +204,7 @@ export function mountMikrotik(root: HTMLElement) {
   };
 
   filter.oninput = draw;
-  registerProvider(async () => (await invoke<Device[]>("mt_list")).flatMap((d) => [
+  const unregister = registerProvider(async () => (await invoke<Device[]>("mt_list")).flatMap((d) => [
     { group: "MikroTik", title: `WinBox: ${d.name}`, hint: d.host, run: () => { invoke("mt_winbox", { id: d.id }).catch((e) => toast(String(e), "err")); } },
     { group: "MikroTik", title: `SSH: ${d.name}`, hint: d.host, run: () => { list.querySelector<HTMLElement>(`tr[data-id="${d.id}"] [data-a=ssh]`)?.click() ?? toast("Откройте раздел MikroTik", "err"); } },
   ]));
@@ -258,6 +260,7 @@ export function mountMikrotik(root: HTMLElement) {
     } catch (err) { impErr.textContent = String(err); }
   });
   root.querySelector<HTMLElement>("[data-a=import]")!.onclick = () => { imp.showModal(); scan(null); };
-  window.addEventListener("view-shown", (e) => { if ((e as CustomEvent).detail === "winbox") load(); });
+  life.on(window, "view-shown", (e) => { if ((e as CustomEvent).detail === "winbox") load(); });
   load();
+  return () => { life.dispose(); unregister(); };
 }

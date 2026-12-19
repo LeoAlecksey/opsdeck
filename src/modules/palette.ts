@@ -5,8 +5,13 @@ export type PaletteItem = { group: string; title: string; hint?: string; run: ()
 type Provider = () => PaletteItem[] | Promise<PaletteItem[]>;
 
 const providers: Provider[] = [];
-export function registerProvider(p: Provider) {
+/** Modules that can be turned off (and mounted again) take the returned function and call it on unmount. */
+export function registerProvider(p: Provider): () => void {
   providers.push(p);
+  return () => {
+    const i = providers.indexOf(p);
+    if (i >= 0) providers.splice(i, 1);
+  };
 }
 
 /** Subsequence match with bonuses for word starts and consecutive chars; 0 = no match. */

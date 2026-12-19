@@ -1,5 +1,5 @@
 import "./styles.css";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./modules/ipc";
 import { currentLang, startI18n } from "./i18n";
 import { mountPicker } from "./modules/profiles";
 

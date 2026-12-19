@@ -6,7 +6,7 @@ export const HELP_EN: Record<string, { title: string; html: string }> = {
     title: "Terminal & AI",
     html: `
       <h4>How it works</h4>
-      <p>Every tab is a real shell (bash/zsh) with OpsDeck integration: each command becomes a <b>block</b> with its exit code and duration. On the right is the AI panel: Claude Code (or Codex/Gemini/Aider/OpenCode) runs there in its own terminal, or <b>OpsDeck AI (local)</b> — a chat with the built-in model (or your AI server from ⚙ Settings). The answer is printed as it is generated; commands from it go into the active tab by «▸ To terminal» — without Enter, nothing runs by itself.</p>
+      <p>Every tab is a real shell (bash/zsh) with OpsDeck integration: each command becomes a <b>block</b> with its exit code and duration. On the right is the AI panel: Claude Code (or Codex/Gemini/Aider/OpenCode) runs there in its own terminal, or <b>OpsDeck AI (local)</b> — a chat with the built-in model (or your AI server from ⚙ Settings). The answer is printed as it is generated; commands from it go into the active tab by «▸ To terminal» — without Enter, nothing runs by itself. While the model thinks, a pixel rocket flies instead of «thinking…», and it bursts on the first word of the answer; the animation is pure CSS and pauses when the panel is hidden.</p>
       <p>The chat has <b>tabs</b> (＋, up to 8; double-click to rename). A tab can be <b>bound</b>: to a terminal tab — then the folder and shell come from it, commands are inserted there, and switching to that terminal tab opens the bound chat; or to a <b>server</b> from the SSH list — then the model knows which server it is about, and an investigation runs only there. Conversations and server bindings are <b>kept</b> between launches (⚙ → Local AI, where you can also turn this off and delete them): of investigations, the question and the conclusion are kept, not the steps and command output.</p>
       <h4>What's where</h4>
       <ul>
@@ -74,6 +74,8 @@ export const HELP_EN: Record<string, { title: string; html: string }> = {
         <li>At the top: namespace, filter, <b>live</b> — live updates, <b>⎈ Terminal</b> — a shell with kubectl/helm/k9s in this context.</li>
         <li>Click a row — a panel at the bottom: <b>Logs</b> (for a deployment — from all pods at once, a colour per pod), <b>Details</b> (links to the owner, node, volumes are clickable), <b>YAML</b> (edit and “Apply”).</li>
         <li>Buttons on the right of the panel: Shell, Port-forward, Scale, Restart, Delete; for Helm — Rollback/Uninstall, for Argo CD — Refresh/Sync.</li>
+        <li>Diagnostics → Autoscaling shows unassigned Pending pods, scheduler warnings, HPA and KEDA replicas, NodePool capacity and limits, and NodeClaim conditions. Live mode refreshes every 30 seconds. Pools and nodes are cluster-wide. Percentages show provisioned capacity relative to pool limits.</li>
+        <li><b>External Secrets</b> — a separate group for ExternalSecret, ClusterExternalSecret and SecretStore resources, with Ready state, reason and operator message. ExternalSecret rows have a “Sync now” action that asks External Secrets Operator to refresh the target; it is unavailable in 🔒 read-only contexts. Generated Kubernetes Secret values are never read.</li>
         <li>Pods and nodes have CPU/RAM columns (needs metrics-server).</li>
         <li>A pod stuck in <b>Terminating</b> (its node is offline): Delete explains why and offers <b>Force delete</b>.</li>
       

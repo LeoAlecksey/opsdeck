@@ -8,6 +8,7 @@
 //                               app picks the language itself, demo texts follow navigator.language
 //   window.__DEMO_WIN         — метка окна: "main" (по умолчанию) или "pop-<раздел>"
 //   window.__DEMO_PROFILE     — окружение окна, как его отдаёт profile.rs ({ id, name, color, several, picker, notice })
+//   window.__DEMO_AI_DELAY    — задержка первого куска ответа локального ИИ, мс (по умолчанию 30)
 (() => {
   const AUTO = window.__DEMO_LANG === "auto";
   const LANG = AUTO ? (/^ru|^be|^uk|^kk/i.test(navigator.language) ? "ru" : "en") : window.__DEMO_LANG || "ru";
@@ -29,6 +30,19 @@
   window.__calls = [];
   const uploaded = {}; // папка на хосте -> что в неё загрузили через sftp_put
   const fixedKeys = new Set(); // ключи, которым починили права через ssh_key_fix_perms
+
+  // ---- журнал приложения: log_ui / logs_tail / logs_info / logs_open ----
+  const appLogDir = "/home/demo/.local/share/opsdeck/logs";
+  const appLogFile = `${appLogDir}/opsdeck.log`;
+  const appLogLines = [];
+  const appLogStamp = () => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}:${String(d.getSeconds()).padStart(2, "0")}`;
+  };
+  const appLog = (level, target, message) => {
+    appLogLines.push(`[${appLogStamp()}][${target}][${String(level || "info").toUpperCase()}] ${String(message ?? "")}`);
+  };
+  appLog("info", "opsdeck", "app started");
 
   // ---- Kubernetes ----
   const ctx = { file: "/home/demo/.config/opsdeck/kube/prod-eu.yaml", source: "opsdeck", label: "prod-eu", context: "prod-eu", cluster: "prod-eu", user: "admin", namespace: "shop", current: true, server: "https://k8s.example.com:6443" };
@@ -304,7 +318,7 @@ release:
     profile_create: ({ name, color }) => { const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "env"; profiles.push({ id, name, color, open: false }); return id; },
     profile_start_set: ({ id }) => { profileStart = id; return null; },
     profile_open: null, profile_pick: null, profile_update: null,
-    app_version: "0.5.0", set_lang: null, log_ui: null, settings_get: settings, settings_detect: { keepass: [], obsidian: [], winbox: [] }, logs_path: "/home/demo/.local/share/opsdeck/logs",
+    app_version: "0.5.0", set_lang: null, log_ui: null, settings_get: settings, settings_detect: { keepass: [], obsidian: [], winbox: [] }, logs_path: appLogFile,
     k8s_contexts: [ctx, ctx2], k8s_system_contexts: [], k8s_prefs_get: { hidden: [], readonly: [`${ctx.file}|prod-eu`] }, k8s_crds: [], k8s_metrics: usage, k8s_helm_releases: [], k8s_object_events: [],
     ssh_list: { hosts: sshHosts, config: sshConfig }, ssh_keys: ["~/.ssh/id_ed25519"], ssh_local_user: "demo",
     // права на ключ: «плохой» путь — как у ключа вне профиля на Windows (#86), после починки он хороший
@@ -452,6 +466,20 @@ release:
       window.__calls.push({ cmd, args });
       const ov = window.__DEMO_OVERRIDES?.[cmd];
       if (ov !== undefined) return typeof ov === "function" ? ov(args) : ov;
+      if (cmd === "log_ui") {
+        appLog(args.level, "ui", args.message);
+        return null;
+      }
+      if (cmd === "logs_tail") {
+        const n = Math.min(Number(args.lines) || 200, 5000);
+        const only = !!args.onlyProblems;
+        const picked = appLogLines.filter((l) => !only || /\[(ERROR|WARN)\]|PANIC|FREEZE/.test(l));
+        return picked.slice(-n).join("\n");
+      }
+      if (cmd === "logs_info") {
+        return { path: appLogFile, size: new TextEncoder().encode(appLogLines.join("\n")).length };
+      }
+      if (cmd === "logs_open") return null;
       if (cmd === "agent_brain") {
         const m = agentPolicy().model || { source: "app" };
         if (m.source === "server") {
@@ -506,7 +534,7 @@ release:
           if (i < pieces.length) { emit(`ai-chat-${args.id}`, { text: pieces[i++] }); setTimeout(tick, 15); }
           else emit(`ai-chat-done-${args.id}`, { error: q.includes("ошибка") ? L("локальный ИИ не установлен — ⚙ Настройки → Локальный ИИ", "the local AI is not installed") : null, elapsed_ms: 900 });
         };
-        setTimeout(tick, 30);
+        setTimeout(tick, Number(window.__DEMO_AI_DELAY ?? 30));
         return null;
       }
       if (cmd === "k8s_names") return [];

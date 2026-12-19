@@ -1,7 +1,7 @@
 //! Port tools for the "Сеть и DNS" view: TCP scan of a host (open / closed / filtered + what
 //! answers there) and the listening sockets of this machine with their processes.
 
-use crate::{store::err, tools::valid_host};
+use crate::{events, store::err, tools::valid_host};
 use serde::Serialize;
 use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Duration};
 use tauri::{AppHandle, Emitter};
@@ -131,7 +131,7 @@ pub async fn ports_scan(app: AppHandle, id: String, target: String, ports: Strin
         .ip();
     let timeout = Duration::from_millis(timeout_ms.unwrap_or(1200).clamp(200, 10000));
     let total = ports.len();
-    let event = format!("port-scan-{id}");
+    let event = events::port_scan(&id);
     tauri::async_runtime::spawn(async move {
         let sem = Arc::new(Semaphore::new(CONCURRENCY));
         let mut tasks = tokio::task::JoinSet::new();

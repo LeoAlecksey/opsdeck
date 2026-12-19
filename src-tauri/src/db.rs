@@ -14,7 +14,8 @@ use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 use std::{
-    sync::Arc,
+    collections::HashMap,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use tauri::State;
@@ -73,6 +74,56 @@ fn default_auth() -> String {
 }
 fn default_tls() -> String {
     "off".into()
+}
+
+/// Open sessions of the database panel. Every query used to pay a TCP connection, a TLS handshake
+/// and a password login, and the tree paid it again for each clicked node. A session is kept per
+/// profile, database and user; `db_save` and `db_delete` drop them all, so a changed host, password
+/// or CA certificate is never served by an old session.
+#[derive(Default)]
+pub struct DbState {
+    pg: Mutex<HashMap<String, Arc<tokio_postgres::Client>>>,
+    my: Mutex<HashMap<String, mysql_async::Pool>>,
+    /// Redis sessions do not reconnect themselves: a failed command forgets its session, so the
+    /// next request opens a fresh one.
+    redis: Mutex<HashMap<String, redis::aio::MultiplexedConnection>>,
+    mongo: Mutex<HashMap<String, mongodb::Client>>,
+    ch: Mutex<HashMap<String, reqwest::Client>>,
+}
+
+impl DbState {
+    fn clear(&self) {
+        self.pg.lock().unwrap().clear();
+        self.my.lock().unwrap().clear();
+        self.redis.lock().unwrap().clear();
+        self.mongo.lock().unwrap().clear();
+        self.ch.lock().unwrap().clear();
+    }
+}
+
+/// Idle sessions kept per driver: walking a server's tree opens one per database, and holding every
+/// one of them open forever is worse than reconnecting after a very wide walk.
+const MAX_IDLE_SESSIONS: usize = 8;
+
+fn cached_session<V: Clone>(map: &Mutex<HashMap<String, V>>, key: &str) -> Option<V> {
+    map.lock().unwrap().get(key).cloned()
+}
+
+fn keep_session<V>(map: &Mutex<HashMap<String, V>>, key: String, value: V) {
+    let mut kept = map.lock().unwrap();
+    if kept.len() >= MAX_IDLE_SESSIONS {
+        kept.clear();
+    }
+    kept.insert(key, value);
+}
+
+/// Everything a session depends on. The password is absent on purpose: saving a profile clears the
+/// cache, so a changed secret is never used with an old session.
+fn session_key(p: &DbProfile, user: &str, db: &str) -> String {
+    format!(
+        "{}\u{1f}{}\u{1f}{}:{}\u{1f}{user}\u{1f}{db}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
+        p.id, p.engine, p.host, p.port, p.readonly, p.tls, p.ca_file, p.options, p.jump
+    )
 }
 
 #[derive(Serialize, Default)]
@@ -164,8 +215,8 @@ pub async fn db_list() -> Result<Vec<DbProfile>, String> {
 }
 
 #[tauri::command]
-pub async fn db_save(profile: DbProfile, secret: Option<String>) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
+pub async fn db_save(state: State<'_, DbState>, profile: DbProfile, secret: Option<String>) -> Result<(), String> {
+    let saved = tauri::async_runtime::spawn_blocking(move || {
         if !store::valid_id(&profile.id) {
             return Err("invalid id".into());
         }
@@ -202,39 +253,48 @@ pub async fn db_save(profile: DbProfile, secret: Option<String>) -> Result<(), S
         store::save_json(FILE, &list)
     })
     .await
-    .map_err(err)?
+    .map_err(err)?;
+    // the saved profile may point at another host, use another password or CA
+    state.clear();
+    saved
 }
 
 #[tauri::command]
-pub async fn db_delete(tunnels: State<'_, TunnelState>, id: String) -> Result<(), String> {
+pub async fn db_delete(state: State<'_, DbState>, tunnels: State<'_, TunnelState>, id: String) -> Result<(), String> {
     dbtunnel::close(&tunnels, &id);
-    tauri::async_runtime::spawn_blocking(move || {
+    let deleted = tauri::async_runtime::spawn_blocking(move || {
         let mut list = load()?;
         list.retain(|d| d.id != id);
         store::secret_delete(&secret_key(&id));
         store::save_json(FILE, &list)
     })
     .await
-    .map_err(err)?
+    .map_err(err)?;
+    // no session may outlive the profile it was opened for
+    state.clear();
+    deleted
 }
 
 /// Everything a driver needs for one request.
-struct Ctx {
+struct Ctx<'a> {
     p: DbProfile,
     user: String,
     pass: String,
+    /// cached sessions of the panel, see [`DbState`]
+    state: &'a DbState,
 }
 
 /// The profile with its credentials; with a jump host the address is the local end of an SSH tunnel.
-async fn ctx(
+async fn ctx<'a>(
     kp: &KeepassState,
     pb: &PassboltState,
     tunnels: &TunnelState,
+    state: &'a DbState,
     id: &str,
-) -> Result<Ctx, String> {
+) -> Result<Ctx<'a>, String> {
     let p = find(id)?;
     let (user, pass) = credentials(kp, pb, &p).await?;
-    let mut c = Ctx { p, user, pass };
+    let mut c = Ctx { p, user, pass, state };
     if !c.p.jump.is_empty() {
         if c.p.tls == "verify" {
             return Err("через jump-хост шифрование «verify» не работает: сертификат сверяется с адресом 127.0.0.1 — выберите «require»".into());
@@ -252,12 +312,13 @@ async fn timed<T>(limit: Duration, f: impl std::future::Future<Output = Result<T
 /// Check the connection; returns the server version.
 #[tauri::command]
 pub async fn db_test(
+    state: State<'_, DbState>,
     kp: State<'_, KeepassState>,
     pb: State<'_, PassboltState>,
     tunnels: State<'_, TunnelState>,
     id: String,
 ) -> Result<String, String> {
-    let c = ctx(&kp, &pb, &tunnels, &id).await?;
+    let c = ctx(&kp, &pb, &tunnels, state.inner(), &id).await?;
     let q = match c.p.engine.as_str() {
         "postgres" => "SELECT version()",
         "mysql" => "SELECT CONCAT(@@version_comment, ' ', VERSION())",
@@ -289,6 +350,7 @@ pub async fn db_test(
 /// Run what the user typed. `database` is the database/schema chosen in the panel (Redis: "db3").
 #[tauri::command]
 pub async fn db_query(
+    state: State<'_, DbState>,
     kp: State<'_, KeepassState>,
     pb: State<'_, PassboltState>,
     tunnels: State<'_, TunnelState>,
@@ -296,7 +358,7 @@ pub async fn db_query(
     query: String,
     database: Option<String>,
 ) -> Result<QueryResult, String> {
-    let c = ctx(&kp, &pb, &tunnels, &id).await?;
+    let c = ctx(&kp, &pb, &tunnels, state.inner(), &id).await?;
     let started = Instant::now();
     let mut r = timed(QUERY_TIMEOUT, run(&c, &query, database.filter(|d| !d.is_empty()).as_deref())).await?;
     r.elapsed_ms = started.elapsed().as_millis() as u64;
@@ -306,13 +368,14 @@ pub async fn db_query(
 /// Children of a node in the structure tree; `path` is empty for the top level.
 #[tauri::command]
 pub async fn db_tree(
+    state: State<'_, DbState>,
     kp: State<'_, KeepassState>,
     pb: State<'_, PassboltState>,
     tunnels: State<'_, TunnelState>,
     id: String,
     path: Vec<String>,
 ) -> Result<Vec<Node>, String> {
-    let c = ctx(&kp, &pb, &tunnels, &id).await?;
+    let c = ctx(&kp, &pb, &tunnels, state.inner(), &id).await?;
     timed(TREE_TIMEOUT, async {
         match c.p.engine.as_str() {
             "postgres" => pg_tree(&c, &path).await,
@@ -325,7 +388,7 @@ pub async fn db_tree(
     .await
 }
 
-async fn run(c: &Ctx, q: &str, db: Option<&str>) -> Result<QueryResult, String> {
+async fn run(c: &Ctx<'_>, q: &str, db: Option<&str>) -> Result<QueryResult, String> {
     if q.trim().is_empty() {
         return Err("пустой запрос".into());
     }
@@ -428,6 +491,7 @@ fn ca_bytes(p: &DbProfile) -> Result<Option<Vec<u8>>, String> {
 }
 
 fn tls_config(verify: bool, ca: Option<&[u8]>) -> Result<rustls::ClientConfig, String> {
+    #[expect(deprecated, reason = "ring is the shared TLS provider until all clients migrate to aws-lc together")]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let builder = rustls::ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
@@ -491,13 +555,32 @@ fn sql_lit(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }
 
-async fn pg_connect(c: &Ctx, db: Option<&str>) -> Result<tokio_postgres::Client, String> {
+/// A cached session, or a new one when there is none or the old one is closed (server restart,
+/// network drop). The result of a failed query is never retried here: a write must not run twice.
+async fn pg_connect(c: &Ctx<'_>, db: Option<&str>) -> Result<Arc<tokio_postgres::Client>, String> {
+    let db = pg_db(c, db);
+    let key = session_key(&c.p, &c.user, &db);
+    if let Some(client) = cached_session(&c.state.pg, &key) {
+        if !client.is_closed() {
+            return Ok(client);
+        }
+        c.state.pg.lock().unwrap().remove(&key);
+    }
+    let client = Arc::new(pg_open(c, &db).await?);
+    keep_session(&c.state.pg, key, client.clone());
+    Ok(client)
+}
+
+fn pg_db(c: &Ctx<'_>, db: Option<&str>) -> String {
+    db.map(str::to_string).unwrap_or_else(|| if c.p.database.is_empty() { "postgres".into() } else { c.p.database.clone() })
+}
+
+async fn pg_open(c: &Ctx<'_>, db: &str) -> Result<tokio_postgres::Client, String> {
     let mut cfg = tokio_postgres::Config::new();
-    let db = db.map(str::to_string).unwrap_or_else(|| if c.p.database.is_empty() { "postgres".into() } else { c.p.database.clone() });
     cfg.host(&c.p.host)
         .port(c.p.port)
         .user(if c.user.is_empty() { "postgres" } else { &c.user })
-        .dbname(&db)
+        .dbname(db)
         .application_name("OpsDeck")
         .connect_timeout(CONNECT_TIMEOUT);
     if !c.pass.is_empty() {
@@ -525,7 +608,7 @@ async fn pg_connect(c: &Ctx, db: Option<&str>) -> Result<tokio_postgres::Client,
     }
 }
 
-async fn pg_query(c: &Ctx, q: &str, db: Option<&str>) -> Result<QueryResult, String> {
+async fn pg_query(c: &Ctx<'_>, q: &str, db: Option<&str>) -> Result<QueryResult, String> {
     use tokio_postgres::SimpleQueryMessage as M;
     let client = pg_connect(c, db).await?;
     let stream = client.simple_query_raw(q).await.map_err(|e| pg_err(&e))?;
@@ -583,12 +666,12 @@ fn pg_err(e: &tokio_postgres::Error) -> String {
     }
 }
 
-async fn pg_rows(c: &Ctx, db: Option<&str>, q: &str) -> Result<Vec<Vec<String>>, String> {
+async fn pg_rows(c: &Ctx<'_>, db: Option<&str>, q: &str) -> Result<Vec<Vec<String>>, String> {
     let r = pg_query(c, q, db).await?;
     Ok(r.rows.into_iter().map(|row| row.into_iter().map(Option::unwrap_or_default).collect()).collect())
 }
 
-async fn pg_tree(c: &Ctx, path: &[String]) -> Result<Vec<Node>, String> {
+async fn pg_tree(c: &Ctx<'_>, path: &[String]) -> Result<Vec<Node>, String> {
     match path {
         [] => {
             let rows = pg_rows(c, None, "SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate ORDER BY 1").await?;
@@ -665,13 +748,31 @@ async fn pg_tree(c: &Ctx, path: &[String]) -> Result<Vec<Node>, String> {
 
 // ---------- MySQL / MariaDB ----------
 
-async fn my_connect(c: &Ctx, db: Option<&str>) -> Result<mysql_async::Conn, String> {
+/// A session from the profile's pool: the pool keeps idle connections, reconnects a dead one and
+/// applies the read-only setup to every fresh connection.
+async fn my_connect(c: &Ctx<'_>, db: Option<&str>) -> Result<mysql_async::Conn, String> {
     let db = db.map(str::to_string).or_else(|| (!c.p.database.is_empty()).then(|| c.p.database.clone()));
+    let key = session_key(&c.p, &c.user, db.as_deref().unwrap_or_default());
+    let pool = match cached_session(&c.state.my, &key) {
+        Some(pool) => pool,
+        None => {
+            let pool = my_pool(c, db.as_deref())?;
+            keep_session(&c.state.my, key, pool.clone());
+            pool
+        }
+    };
+    tokio::time::timeout(CONNECT_TIMEOUT, pool.get_conn())
+        .await
+        .map_err(|_| format!("MySQL {}:{}: нет ответа за {} с", c.p.host, c.p.port, CONNECT_TIMEOUT.as_secs()))?
+        .map_err(|e| format!("MySQL {}:{}: {e}", c.p.host, c.p.port))
+}
+
+fn my_pool(c: &Ctx<'_>, db: Option<&str>) -> Result<mysql_async::Pool, String> {
     let mut opts = mysql_async::OptsBuilder::default()
         .ip_or_hostname(c.p.host.clone())
         .tcp_port(c.p.port)
         .user(Some(if c.user.is_empty() { "root".to_string() } else { c.user.clone() }))
-        .db_name(db)
+        .db_name(db.map(str::to_string))
         .prefer_socket(false);
     if !c.pass.is_empty() {
         opts = opts.pass(Some(c.pass.clone()));
@@ -681,15 +782,11 @@ async fn my_connect(c: &Ctx, db: Option<&str>) -> Result<mysql_async::Conn, Stri
         if let Some(ca) = ca_bytes(&c.p)? { ssl = ssl.with_root_certs(vec![ca.into()]); }
         opts = opts.ssl_opts(Some(ssl));
     }
-    let mut conn = tokio::time::timeout(CONNECT_TIMEOUT, mysql_async::Conn::new(opts))
-        .await
-        .map_err(|_| format!("MySQL {}:{}: нет ответа за {} с", c.p.host, c.p.port, CONNECT_TIMEOUT.as_secs()))?
-        .map_err(|e| format!("MySQL {}:{}: {e}", c.p.host, c.p.port))?;
     if c.p.readonly {
-        use mysql_async::prelude::Queryable;
-        conn.query_drop("SET SESSION TRANSACTION READ ONLY").await.map_err(err)?;
+        // runs on a new connection and on every reset, so it survives the pool reusing a session
+        opts = opts.setup(vec!["SET SESSION TRANSACTION READ ONLY"]);
     }
-    Ok(conn)
+    Ok(mysql_async::Pool::new(opts))
 }
 
 fn my_value(v: &mysql_async::Value) -> Option<String> {
@@ -718,7 +815,7 @@ fn my_value(v: &mysql_async::Value) -> Option<String> {
     })
 }
 
-async fn my_query(c: &Ctx, q: &str, db: Option<&str>) -> Result<QueryResult, String> {
+async fn my_query(c: &Ctx<'_>, q: &str, db: Option<&str>) -> Result<QueryResult, String> {
     use mysql_async::prelude::Queryable;
     if c.p.readonly {
         sql_read_only(q)?;
@@ -749,15 +846,15 @@ async fn my_query(c: &Ctx, q: &str, db: Option<&str>) -> Result<QueryResult, Str
             }
         }
     }
-    let _ = conn.disconnect().await;
+    // dropping the `Conn` returns it to the pool; `disconnect` would close the TCP session for good
     Ok(r)
 }
 
-async fn my_rows(c: &Ctx, sql: &str, params: Vec<String>) -> Result<Vec<Vec<String>>, String> {
+async fn my_rows(c: &Ctx<'_>, sql: &str, params: Vec<String>) -> Result<Vec<Vec<String>>, String> {
     use mysql_async::prelude::Queryable;
     let mut conn = my_connect(c, None).await?;
     let rows: Vec<mysql_async::Row> = conn.exec(sql, params).await.map_err(err)?;
-    let _ = conn.disconnect().await;
+    // the connection returns to the pool on drop, ready for the next request
     Ok(rows.into_iter().map(|r| r.unwrap().iter().map(|v| my_value(v).unwrap_or_default()).collect()).collect())
 }
 
@@ -765,7 +862,7 @@ fn my_ident(s: &str) -> String {
     format!("`{}`", s.replace('`', "``"))
 }
 
-async fn my_tree(c: &Ctx, path: &[String]) -> Result<Vec<Node>, String> {
+async fn my_tree(c: &Ctx<'_>, path: &[String]) -> Result<Vec<Node>, String> {
     match path {
         [] => {
             let rows = my_rows(c, "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA ORDER BY SCHEMA_NAME IN ('mysql','sys','information_schema','performance_schema'), 1", vec![]).await?;
@@ -831,8 +928,24 @@ fn ch_ident(s: &str) -> String {
     format!("`{}`", s.replace('\\', "\\\\").replace('`', "\\`"))
 }
 
+/// A ClickHouse HTTP client per profile: `reqwest` keeps its connection pool inside the client, so
+/// building one per query meant a fresh TCP/TLS connection each time.
+async fn ch_http(c: &Ctx<'_>) -> Result<reqwest::Client, String> {
+    let key = session_key(&c.p, &c.user, "");
+    if let Some(http) = cached_session(&c.state.ch, &key) {
+        return Ok(http);
+    }
+    let mut http_builder = reqwest::Client::builder()
+        .connect_timeout(CONNECT_TIMEOUT)
+        .danger_accept_invalid_certs(c.p.tls == "require");
+    if let Some(ca) = ca_bytes(&c.p)? { http_builder = http_builder.add_root_certificate(reqwest::Certificate::from_pem(&ca).map_err(err)?); }
+    let http = http_builder.build().map_err(err)?;
+    keep_session(&c.state.ch, key, http.clone());
+    Ok(http)
+}
+
 /// `params` are ClickHouse query parameters: `{name:String}` in the query, `param_name=` in the URL.
-async fn ch_query(c: &Ctx, q: &str, db: Option<&str>, params: &[(&str, &str)]) -> Result<QueryResult, String> {
+async fn ch_query(c: &Ctx<'_>, q: &str, db: Option<&str>, params: &[(&str, &str)]) -> Result<QueryResult, String> {
     let scheme = if c.p.tls == "off" { "http" } else { "https" };
     let mut url = tauri::Url::parse(&format!("{scheme}://{}:{}/", c.p.host, c.p.port)).map_err(err)?;
     {
@@ -853,12 +966,7 @@ async fn ch_query(c: &Ctx, q: &str, db: Option<&str>, params: &[(&str, &str)]) -
             qp.append_pair(&format!("param_{k}"), v);
         }
     }
-    let mut http_builder = reqwest::Client::builder()
-        .connect_timeout(CONNECT_TIMEOUT)
-        .danger_accept_invalid_certs(c.p.tls == "require");
-    if let Some(ca) = ca_bytes(&c.p)? { http_builder = http_builder.add_root_certificate(reqwest::Certificate::from_pem(&ca).map_err(err)?); }
-    let http = http_builder.build()
-        .map_err(err)?;
+    let http = ch_http(c).await?;
     let mut req = http.post(url).body(q.to_string());
     if !c.user.is_empty() {
         req = req.header("X-ClickHouse-User", &c.user);
@@ -914,12 +1022,12 @@ fn json_cell(v: Json) -> Option<String> {
     }
 }
 
-async fn ch_rows(c: &Ctx, q: &str, params: &[(&str, &str)]) -> Result<Vec<Vec<String>>, String> {
+async fn ch_rows(c: &Ctx<'_>, q: &str, params: &[(&str, &str)]) -> Result<Vec<Vec<String>>, String> {
     let r = ch_query(c, q, None, params).await?;
     Ok(r.rows.into_iter().map(|row| row.into_iter().map(Option::unwrap_or_default).collect()).collect())
 }
 
-async fn ch_tree(c: &Ctx, path: &[String]) -> Result<Vec<Node>, String> {
+async fn ch_tree(c: &Ctx<'_>, path: &[String]) -> Result<Vec<Node>, String> {
     match path {
         [] => {
             let rows = ch_rows(c, "SELECT name FROM system.databases ORDER BY name IN ('system','INFORMATION_SCHEMA','information_schema'), name", &[]).await?;
@@ -969,14 +1077,34 @@ async fn ch_tree(c: &Ctx, path: &[String]) -> Result<Vec<Node>, String> {
 
 // ---------- Redis ----------
 
-fn redis_db(c: &Ctx, db: Option<&str>) -> i64 {
+fn redis_db(c: &Ctx<'_>, db: Option<&str>) -> i64 {
     db.or(Some(c.p.database.as_str()))
         .map(|d| d.trim_start_matches("db"))
         .and_then(|d| d.parse().ok())
         .unwrap_or(0)
 }
 
-async fn redis_connect(c: &Ctx, db: i64) -> Result<redis::aio::MultiplexedConnection, String> {
+fn redis_key(c: &Ctx<'_>, db: i64) -> String {
+    session_key(&c.p, &c.user, &format!("db{db}"))
+}
+
+async fn redis_connect(c: &Ctx<'_>, db: i64) -> Result<redis::aio::MultiplexedConnection, String> {
+    let key = redis_key(c, db);
+    if let Some(con) = cached_session(&c.state.redis, &key) {
+        return Ok(con);
+    }
+    let con = redis_open(c, db).await?;
+    keep_session(&c.state.redis, key, con.clone());
+    Ok(con)
+}
+
+/// A command failed: the socket may be dead (a restarted server). Forget the session so the next
+/// request opens a new one instead of using a broken connection forever.
+fn redis_forget(c: &Ctx<'_>, db: i64) {
+    c.state.redis.lock().unwrap().remove(&redis_key(c, db));
+}
+
+async fn redis_open(c: &Ctx<'_>, db: i64) -> Result<redis::aio::MultiplexedConnection, String> {
     let scheme = if c.p.tls == "off" { "redis" } else { "rediss" };
     let mut url = tauri::Url::parse(&format!("{scheme}://{}:{}/{db}", c.p.host, c.p.port)).map_err(err)?;
     if !c.user.is_empty() {
@@ -1060,7 +1188,7 @@ fn redis_text(v: &redis::Value) -> String {
     }
 }
 
-async fn redis_query(c: &Ctx, q: &str, db: Option<&str>) -> Result<QueryResult, String> {
+async fn redis_query(c: &Ctx<'_>, q: &str, db: Option<&str>) -> Result<QueryResult, String> {
     let lines: Vec<Vec<String>> = q
         .lines()
         .map(str::trim)
@@ -1078,7 +1206,8 @@ async fn redis_query(c: &Ctx, q: &str, db: Option<&str>) -> Result<QueryResult, 
             return Err(format!("{name} — потоковая команда, здесь не поддерживается; используйте redis-cli в терминале"));
         }
     }
-    let mut con = redis_connect(c, redis_db(c, db)).await?;
+    let db = redis_db(c, db);
+    let mut con = redis_connect(c, db).await?;
     let mut r = QueryResult::default();
     let mut results = Vec::new();
     for args in &lines {
@@ -1086,7 +1215,10 @@ async fn redis_query(c: &Ctx, q: &str, db: Option<&str>) -> Result<QueryResult, 
         for a in &args[1..] {
             cmd.arg(a);
         }
-        let v: redis::Value = cmd.query_async(&mut con).await.map_err(|e| format!("{}: {e}", args.join(" ")))?;
+        let v: redis::Value = cmd.query_async(&mut con).await.map_err(|e| {
+            redis_forget(c, db);
+            format!("{}: {e}", args.join(" "))
+        })?;
         results.push((args.join(" "), v));
     }
     use redis::Value as V;
@@ -1138,11 +1270,19 @@ fn redis_quote(s: &str) -> String {
     }
 }
 
-async fn redis_tree(c: &Ctx, path: &[String]) -> Result<Vec<Node>, String> {
+async fn redis_tree(c: &Ctx<'_>, path: &[String]) -> Result<Vec<Node>, String> {
     match path {
         [] => {
-            let mut con = redis_connect(c, 0).await?;
-            let info: String = redis::cmd("INFO").arg("keyspace").query_async(&mut con).await.map_err(err)?;
+            let db = 0;
+            let mut con = redis_connect(c, db).await?;
+            let info: String = redis::cmd("INFO")
+                .arg("keyspace")
+                .query_async(&mut con)
+                .await
+                .map_err(|e| {
+                    redis_forget(c, db);
+                    err(e)
+                })?;
             // db0:keys=12,expires=0,avg_ttl=0
             let mut dbs: Vec<(i64, String)> = info
                 .lines()
@@ -1159,12 +1299,21 @@ async fn redis_tree(c: &Ctx, path: &[String]) -> Result<Vec<Node>, String> {
             Ok(dbs.into_iter().map(|(n, k)| node(format!("db{n}"), "database", format!("{k} ключей"), false, None)).collect())
         }
         [db] => {
-            let mut con = redis_connect(c, redis_db(c, Some(db))).await?;
+            let db = redis_db(c, Some(db));
+            let mut con = redis_connect(c, db).await?;
             let mut keys: Vec<String> = Vec::new();
             let mut cursor: u64 = 0;
             loop {
-                let (next, batch): (u64, Vec<String>) =
-                    redis::cmd("SCAN").arg(cursor).arg("COUNT").arg(1000).query_async(&mut con).await.map_err(err)?;
+                let (next, batch): (u64, Vec<String>) = redis::cmd("SCAN")
+                    .arg(cursor)
+                    .arg("COUNT")
+                    .arg(1000)
+                    .query_async(&mut con)
+                    .await
+                    .map_err(|e| {
+                        redis_forget(c, db);
+                        err(e)
+                    })?;
                 keys.extend(batch);
                 cursor = next;
                 if cursor == 0 || keys.len() >= 500 {
@@ -1177,7 +1326,14 @@ async fn redis_tree(c: &Ctx, path: &[String]) -> Result<Vec<Node>, String> {
             for k in &keys {
                 pipe.cmd("TYPE").arg(k);
             }
-            let types: Vec<String> = if keys.is_empty() { Vec::new() } else { pipe.query_async(&mut con).await.map_err(err)? };
+            let types: Vec<String> = if keys.is_empty() {
+                Vec::new()
+            } else {
+                pipe.query_async(&mut con).await.map_err(|e| {
+                    redis_forget(c, db);
+                    err(e)
+                })?
+            };
             let mut out: Vec<Node> = keys
                 .iter()
                 .zip(types)
@@ -1206,7 +1362,19 @@ async fn redis_tree(c: &Ctx, path: &[String]) -> Result<Vec<Node>, String> {
 
 // ---------- MongoDB ----------
 
-async fn mongo_client(c: &Ctx) -> Result<mongodb::Client, String> {
+/// The MongoDB driver already pools and reconnects connections inside its client; one client per
+/// profile is enough for every request.
+async fn mongo_client(c: &Ctx<'_>) -> Result<mongodb::Client, String> {
+    let key = session_key(&c.p, &c.user, "");
+    if let Some(client) = cached_session(&c.state.mongo, &key) {
+        return Ok(client);
+    }
+    let client = mongo_open(c).await?;
+    keep_session(&c.state.mongo, key, client.clone());
+    Ok(client)
+}
+
+async fn mongo_open(c: &Ctx<'_>) -> Result<mongodb::Client, String> {
     let mut url = tauri::Url::parse(&format!("mongodb://{}:{}/", c.p.host, c.p.port)).map_err(err)?;
     if !c.user.is_empty() {
         let _ = url.set_username(&c.user);
@@ -1241,7 +1409,7 @@ async fn mongo_client(c: &Ctx) -> Result<mongodb::Client, String> {
     mongodb::Client::with_uri_str(&uri).await.map_err(|e| format!("MongoDB {}:{}: {e}", c.p.host, c.p.port))
 }
 
-fn mongo_db(c: &Ctx, db: Option<&str>) -> String {
+fn mongo_db(c: &Ctx<'_>, db: Option<&str>) -> String {
     db.map(str::to_string).filter(|d| !d.is_empty()).unwrap_or_else(|| if c.p.database.is_empty() { "admin".into() } else { c.p.database.clone() })
 }
 
@@ -1361,7 +1529,7 @@ const MONGO_READ_CMDS: &[&str] = &[
     "find", "aggregate", "listindexes", "hostinfo", "getcmdlineopts", "replsetgetstatus", "connectionstatus", "currentop", "top", "explain",
 ];
 
-async fn mongo_query(c: &Ctx, q: &str, db: Option<&str>) -> Result<QueryResult, String> {
+async fn mongo_query(c: &Ctx<'_>, q: &str, db: Option<&str>) -> Result<QueryResult, String> {
     use futures::TryStreamExt;
     use mongodb::bson::{doc, Document};
     let client = mongo_client(c).await?;
@@ -1540,7 +1708,7 @@ fn bson_type(v: &mongodb::bson::Bson) -> &'static str {
     }
 }
 
-async fn mongo_tree(c: &Ctx, path: &[String]) -> Result<Vec<Node>, String> {
+async fn mongo_tree(c: &Ctx<'_>, path: &[String]) -> Result<Vec<Node>, String> {
     use futures::TryStreamExt;
     use mongodb::bson::{doc, Document};
     let client = mongo_client(c).await?;
@@ -1595,6 +1763,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn database_tls_configs_build_with_and_without_custom_verifier() {
+        for verify in [true, false] {
+            assert!(tls_config(verify, None).is_ok());
+        }
+    }
+
+    #[test]
     fn splits_statements_outside_quotes_and_comments() {
         assert_eq!(statements("select 1; select ';'; -- x;\n"), vec!["select 1", "select ';'"]);
         assert_eq!(statements("/* a; */ show tables"), vec!["show tables"]);
@@ -1626,5 +1801,57 @@ mod tests {
         assert_eq!(args[0]["a"], "x)");
         let id = parse_relaxed(r#"{_id: ObjectId("65a1b2c3d4e5f60718293a4b")}"#).unwrap();
         assert!(to_doc(id).unwrap().get_object_id("_id").is_ok());
+    }
+
+    fn profile() -> DbProfile {
+        DbProfile {
+            id: "shop".into(),
+            name: "shop".into(),
+            group: String::new(),
+            engine: "postgres".into(),
+            host: "db.example.com".into(),
+            port: 5432,
+            database: "shop".into(),
+            username: "ops".into(),
+            auth: "none".into(),
+            keepass_entry: String::new(),
+            passbolt_entry: String::new(),
+            gopass_entry: String::new(),
+            tls: "off".into(),
+            ca_file: String::new(),
+            readonly: false,
+            options: String::new(),
+            jump: String::new(),
+        }
+    }
+
+    /// A session is reused only for the same server, database and user: the tree opens a new one
+    /// per database, and a read-only profile must never borrow a writable session.
+    #[test]
+    fn sessions_are_separated_by_connection() {
+        let p = profile();
+        let shop = session_key(&p, "ops", "shop");
+        assert_eq!(shop, session_key(&p, "ops", "shop"));
+        assert_ne!(shop, session_key(&p, "ops", "billing"), "another database");
+        assert_ne!(shop, session_key(&p, "reader", "shop"), "another user");
+        let mut ro = p.clone();
+        ro.readonly = true;
+        assert_ne!(shop, session_key(&ro, "ops", "shop"), "a read-only server switch");
+        let mut other = p.clone();
+        other.host = "192.0.2.10".into();
+        assert_ne!(shop, session_key(&other, "ops", "shop"), "another host");
+    }
+
+    #[test]
+    fn the_session_cache_is_bounded() {
+        let cache: Mutex<HashMap<String, String>> = Mutex::default();
+        for i in 0..MAX_IDLE_SESSIONS {
+            keep_session(&cache, format!("k{i}"), format!("v{i}"));
+        }
+        assert_eq!(cache.lock().unwrap().len(), MAX_IDLE_SESSIONS);
+        keep_session(&cache, "fresh".into(), "v".into());
+        let kept = cache.lock().unwrap();
+        assert_eq!(kept.len(), 1, "a full cache starts over instead of growing without bound");
+        assert!(kept.contains_key("fresh"));
     }
 }

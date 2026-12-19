@@ -4,6 +4,7 @@
 //! без боковой колонки. Запрошенный раздел сверяем со списком ниже: из метки получается имя окна,
 //! а из него — права в capabilities, поэтому произвольную строку туда пускать нельзя.
 
+use crate::events;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -252,7 +253,7 @@ static HANDOFF: Mutex<Option<(String, serde_json::Value)>> = Mutex::new(None);
 pub fn term_handoff_put(app: AppHandle, to: String, payload: serde_json::Value) -> Result<(), String> {
     *HANDOFF.lock().map_err(crate::store::err)? = Some((to.clone(), payload));
     // окно, которое уже открыто, заберёт сразу; только что созданное — когда смонтируется
-    let _ = app.emit("term-handoff", to);
+    let _ = app.emit(events::TERM_HANDOFF, to);
     Ok(())
 }
 

@@ -1,4 +1,5 @@
 import { nextZoom, parseZoom, zoomKey } from "./zoom";
+import { invoke } from "./ipc";
 
 export function esc(s: unknown): string {
   return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
@@ -76,13 +77,12 @@ export async function copyText(text: string) {
     await navigator.clipboard.writeText(text);
     return;
   } catch { /* нет доступа из окна — пишем через бэкенд */ }
-  const { invoke } = await import("@tauri-apps/api/core");
   await invoke("clip_write", { text });
 }
 
 /** Write to the app log file (errors shown to the user, uncaught exceptions). */
 export function logUi(level: "error" | "warn" | "info", message: string) {
-  import("@tauri-apps/api/core").then(({ invoke }) => invoke("log_ui", { level, message }).catch(() => {}));
+  import("@tauri-apps/api/core").then(({ invoke: raw }) => raw("log_ui", { level, message }).catch(() => {}));
 }
 
 export function toast(text: string, kind: "ok" | "err" = "ok") {
@@ -110,7 +110,7 @@ export function popupMenu(rect: { left: number; top: number; bottom: number }, i
 }
 
 /** Колесо над `el`, клавиши — в разделе `scope`; `apply` вызывается сразу с сохранённым масштабом и после каждого шага. */
-export function attachZoom(el: HTMLElement, key: string, apply: (scale: number) => void, scope: HTMLElement = el) {
+export function attachZoom(el: HTMLElement, key: string, apply: (scale: number) => void, scope: HTMLElement = el): () => void {
   let scale = 1;
   try { scale = parseZoom(localStorage.getItem(key)); } catch { /* ignore */ }
   apply(scale);
@@ -125,7 +125,7 @@ export function attachZoom(el: HTMLElement, key: string, apply: (scale: number) 
   };
   // клавиши — когда раздел на экране и фокус в нём (или нигде: после клика по тексту заметки);
   // во встроенной консоли Ctrl+= остаётся шрифтом терминала
-  window.addEventListener("keydown", (e) => {
+  const onKey = (e: KeyboardEvent) => {
     const step = zoomKey(e);
     if (step === null || scope.offsetParent === null) return;
     const target = e.target as HTMLElement;
@@ -133,10 +133,16 @@ export function attachZoom(el: HTMLElement, key: string, apply: (scale: number) 
     e.preventDefault();
     e.stopPropagation();
     set(step);
-  }, true);
-  el.addEventListener("wheel", (e) => {
+  };
+  const onWheel = (e: WheelEvent) => {
     if (!e.ctrlKey) return;
     e.preventDefault();
     set(e.deltaY < 0 ? 1 : -1);
-  }, { passive: false, capture: true });
+  };
+  window.addEventListener("keydown", onKey, true);
+  el.addEventListener("wheel", onWheel, { passive: false, capture: true });
+  return () => {
+    window.removeEventListener("keydown", onKey, true);
+    el.removeEventListener("wheel", onWheel, { capture: true });
+  };
 }

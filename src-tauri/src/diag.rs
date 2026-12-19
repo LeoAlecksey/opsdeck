@@ -15,6 +15,9 @@ use tauri::{AppHandle, Manager};
 
 const SLOW_COMMAND: Duration = Duration::from_millis(200);
 const FREEZE: u64 = 2000; // ms
+/// Размер одного файла журнала и сколько старых файлов хранит ротация.
+const LOG_MAX_BYTES: u128 = 5_000_000;
+const LOG_KEEP_FILES: usize = 5;
 
 static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 static LAST_TICK: AtomicU64 = AtomicU64::new(0);
@@ -30,13 +33,11 @@ fn now_ms() -> u64 {
     START.get_or_init(Instant::now).elapsed().as_millis() as u64
 }
 
-/// Log plugin: file in the app log dir (rotated, 5 files × 5 MB) + stdout in dev.
-pub fn log_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
-    use tauri_plugin_log::{RotationStrategy, Target, TargetKind};
+/// Filters, limits and rotation shared by the app logger and the rotation test.
+fn log_builder(max_bytes: u128, keep_files: usize) -> tauri_plugin_log::Builder {
+    use tauri_plugin_log::RotationStrategy;
     tauri_plugin_log::Builder::new()
         .clear_targets()
-        .target(Target::new(TargetKind::LogDir { file_name: Some(crate::profile::log_name(crate::profile::current())) }))
-        .target(Target::new(TargetKind::Stdout))
         .level(log::LevelFilter::Info)
         // chatty dependencies: keep their warnings only
         .level_for("tao", log::LevelFilter::Warn)
@@ -50,8 +51,16 @@ pub fn log_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
         // arboard пишет одно и то же предупреждение при каждой инициализации буфера обмена на
         // Wayland без ext-data-control: он молча переходит на X11, и делать с этим нечего
         .level_for("arboard", log::LevelFilter::Error)
-        .max_file_size(5_000_000)
-        .rotation_strategy(RotationStrategy::KeepSome(5))
+        .max_file_size(max_bytes)
+        .rotation_strategy(RotationStrategy::KeepSome(keep_files))
+}
+
+/// Log plugin: file in the app log dir (rotated, 5 files × 5 MB) + stdout in dev.
+pub fn log_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    use tauri_plugin_log::{Target, TargetKind};
+    log_builder(LOG_MAX_BYTES, LOG_KEEP_FILES)
+        .target(Target::new(TargetKind::LogDir { file_name: Some(crate::profile::log_name(crate::profile::current())) }))
+        .target(Target::new(TargetKind::Stdout))
         .build()
 }
 
@@ -186,4 +195,118 @@ pub async fn logs_tail(app: AppHandle, lines: Option<usize>, only_problems: Opti
 #[tauri::command]
 pub fn logs_path(app: AppHandle) -> Result<String, String> {
     Ok(log_file(&app)?.to_string_lossy().into_owned())
+}
+
+#[derive(serde::Serialize)]
+pub struct LogsInfo {
+    pub path: String,
+    pub size: u64,
+}
+
+/// Total size of one profile's log files (active + rotated) in the log directory. Other profiles
+/// write next to it (`opsdeck-<id>.log`), so only this profile's exact name and `<name>_` prefix count.
+fn profile_log_size(dir: &std::path::Path, name: &str) -> u64 {
+    let active = format!("{name}.log");
+    let prefix = format!("{name}_");
+    let Ok(rd) = std::fs::read_dir(dir) else { return 0 };
+    rd.flatten()
+        .filter_map(|e| {
+            let file = e.file_name();
+            let file = file.to_string_lossy();
+            let ours = file == active
+                || (file.starts_with(&prefix) && (file.ends_with(".log") || file.ends_with(".log.bak")));
+            if !ours {
+                return None;
+            }
+            e.metadata().ok().filter(|m| m.is_file()).map(|m| m.len())
+        })
+        .sum()
+}
+
+/// Path of the active log file and the total size of this profile's log files.
+#[tauri::command]
+pub fn logs_info(app: AppHandle) -> Result<LogsInfo, String> {
+    let path = log_file(&app)?;
+    let size = path
+        .parent()
+        .map(|dir| profile_log_size(dir, &crate::profile::log_name(crate::profile::current())))
+        .unwrap_or(0);
+    Ok(LogsInfo { path: path.to_string_lossy().into_owned(), size })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("opsdeck-diag-{tag}-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn profile_log_size_counts_only_this_profiles_files() {
+        let dir = temp_dir("size");
+        fs::write(dir.join("opsdeck.log"), b"1234567890").unwrap();
+        fs::write(dir.join("opsdeck_2026-10-14_12-00-00.log"), b"01234567890123456789").unwrap();
+        fs::write(dir.join("opsdeck_2026-10-14_12-00-01.log.bak"), b"12345").unwrap();
+        fs::write(dir.join("opsdeck-stage.log"), b"not ours").unwrap();
+        fs::write(dir.join("opsdeck-stage_2026-10-14_12-00-00.log"), b"not ours").unwrap();
+        fs::write(dir.join("opsdeck_notes.txt"), b"not a log").unwrap();
+        fs::write(dir.join("other.log"), b"other").unwrap();
+        fs::create_dir(dir.join("opsdeck_dir.log")).unwrap();
+
+        assert_eq!(profile_log_size(&dir, "opsdeck"), 35);
+        assert_eq!(profile_log_size(&dir, "opsdeck-stage"), 16);
+        assert_eq!(profile_log_size(&dir.join("missing"), "opsdeck"), 0);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn log_rotation_limits_files_and_total_size() {
+        use tauri_plugin_log::{Target, TargetKind};
+
+        let dir = temp_dir("rotation");
+        let app = tauri::test::mock_app();
+        let max_bytes = 240u128;
+        let keep_files = 2usize;
+        let builder = log_builder(max_bytes, keep_files).target(Target::new(TargetKind::Folder {
+            path: dir.clone(),
+            file_name: Some("rotation".into()),
+        }));
+        let (_plugin, _level, logger) = builder.split(app.handle()).unwrap();
+
+        for i in 0..8 {
+            let message = format!("record-{i:02}-{}", "x".repeat(60));
+            let args = format_args!("{message}");
+            let record = log::Record::builder()
+                .args(args)
+                .level(log::Level::Error)
+                .target("diag-test")
+                .build();
+            logger.log(&record);
+        }
+        logger.flush();
+        drop(logger);
+
+        let files: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_file())
+            .collect();
+        assert_eq!(files.len(), keep_files + 1, "active + rotated files: {files:?}");
+        let total: u64 = files.iter().map(|p| fs::metadata(p).unwrap().len()).sum();
+        assert!(total <= (max_bytes as u64) * (keep_files as u64 + 1), "total {total} exceeds the limit");
+        let all: String = files.iter().map(|p| fs::read_to_string(p).unwrap()).collect();
+        assert!(!all.contains("record-00"), "oldest rotated file must be removed");
+        assert!(all.contains("record-07"), "latest record stays in the active file");
+        assert!(dir.join("rotation.log").is_file());
+        fs::remove_dir_all(&dir).ok();
+    }
 }

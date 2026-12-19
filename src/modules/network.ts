@@ -1,9 +1,10 @@
 import { helpBtn } from "./help-btn";
 import { icon } from "./icons";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./ipc";
 import { esc } from "./ui";
 import { uid } from "./winid";
 import { listen, UnlistenFn } from "@tauri-apps/api/event";
+import { portScan, toolExit, toolLine } from "./events";
 
 const TOOLS: Record<string, { label: string; fields: ("count" | "server" | "record" | "port")[] }> = {
   ping: { label: "ping", fields: ["count"] },
@@ -72,7 +73,7 @@ export function mountNetwork(root: HTMLElement) {
     root.querySelectorAll<HTMLElement>("[data-pane]").forEach((p) => (p.hidden = p.dataset.pane !== tab));
     root.dispatchEvent(new CustomEvent("net-tab", { detail: tab }));
   };
-  mountPorts(root);
+  const portsOff = mountPorts(root);
   const form = root.querySelector<HTMLFormElement>("[data-pane=tools] form")!;
   const out = root.querySelector<HTMLElement>(".output")!;
   const stopBtn = root.querySelector<HTMLButtonElement>("[data-act=stop]")!;
@@ -91,6 +92,7 @@ export function mountNetwork(root: HTMLElement) {
   syncFields();
 
   let current: { runId: string; unlisten: UnlistenFn[] } | null = null;
+  let gone = false;
 
   const append = (text: string, cls = "") => {
     const line = document.createElement("div");
@@ -116,14 +118,16 @@ export function mountNetwork(root: HTMLElement) {
     let held: (() => void)[] | null = [];
     const show = (f: () => void) => (held ? held.push(f) : f());
     const unlisten = [
-      await listen<{ stream: string; text: string }>(`tool-line-${runId}`, (ev) =>
+      await listen<{ stream: string; text: string }>(toolLine(runId), (ev) =>
         show(() => append(ev.payload.text, ev.payload.stream === "err" ? "err" : ""))),
-      await listen<number | null>(`tool-exit-${runId}`, (ev) => show(() => {
+      await listen<number | null>(toolExit(runId), (ev) => show(() => {
         append(`— завершено, код ${ev.payload ?? "прерван"}`, "muted");
         finish();
       })),
     ];
     const release = () => { const h = held ?? []; held = null; h.forEach((f) => f()); };
+    // the section was turned off while its listeners were being registered
+    if (gone) { unlisten.forEach((u) => u()); held = null; return; }
     current = { runId, unlisten };
     stopBtn.disabled = false;
     runBtn.disabled = true;
@@ -146,6 +150,15 @@ export function mountNetwork(root: HTMLElement) {
 
   stopBtn.onclick = () => current && invoke("tool_stop", { runId: current.runId });
   root.querySelector<HTMLElement>("[data-act=clear]")!.onclick = () => (out.textContent = "");
+  return () => {
+    gone = true;
+    portsOff();
+    if (current) {
+      void invoke("tool_stop", { runId: current.runId }).catch(() => {});
+      current.unlisten.forEach((u) => u());
+      current = null;
+    }
+  };
 }
 
 /** Port tools: TCP scan of a host and the listening sockets of this machine. */
@@ -157,6 +170,7 @@ function mountPorts(root: HTMLElement) {
   type R = { port: number; state: string; service: string; banner: string; ms: number };
   let results: R[] = [];
   let unlisten: UnlistenFn | null = null;
+  let gone = false;
 
   const draw = () => {
     const only = f("onlyopen").checked;
@@ -176,11 +190,13 @@ function mountPorts(root: HTMLElement) {
     draw();
     const id = uid("ps");
     let total = 0;
-    unlisten = await listen<R & { type: string; ip?: string; open?: number; closed?: number; filtered?: number }>(`port-scan-${id}`, (ev) => {
+    const un = await listen<R & { type: string; ip?: string; open?: number; closed?: number; filtered?: number }>(portScan(id), (ev) => {
       const m = ev.payload;
       if (m.type === "result") { results.push(m); state.textContent = `проверено ${results.length} из ${total}…`; draw(); }
       if (m.type === "done") { state.textContent = `${m.ip}: открыто ${m.open}, закрыто ${m.closed}, фильтруется ${m.filtered}`; unlisten?.(); unlisten = null; }
     });
+    if (gone) { un(); return; }
+    unlisten = un;
     try {
       total = await invoke<number>("ports_scan", { id, target: f("ptarget").value.trim(), ports: f("pspec").value, timeoutMs: null });
       state.textContent = `проверяю ${total} портов…`;
@@ -204,4 +220,5 @@ function mountPorts(root: HTMLElement) {
   q<HTMLElement>("[data-act=listen]").onclick = loadL;
   root.addEventListener("net-tab", (e) => { if ((e as CustomEvent).detail === "ports" && !listeners.length) loadL(); });
   draw();
+  return () => { gone = true; unlisten?.(); unlisten = null; };
 }

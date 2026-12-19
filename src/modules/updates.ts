@@ -1,6 +1,7 @@
 import { locale } from "../i18n";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./ipc";
 import { listen } from "@tauri-apps/api/event";
+import { UPDATE_PROGRESS } from "./events";
 import { ask, esc, logUi, toast } from "./ui";
 
 type UpdateInfo = { current: string; available: boolean; version?: string; notes?: string; date?: number; rollback?: boolean };
@@ -136,7 +137,7 @@ export function mountUpdates(el: HTMLElement) {
   }
   $(".upd-other").addEventListener("toggle", () => { if ((($(".upd-other") as HTMLDetailsElement).open)) loadList(); });
 
-  listen<{ downloaded?: number; total?: number | null; installing?: boolean }>("update-progress", (e) => {
+  listen<{ downloaded?: number; total?: number | null; installing?: boolean }>(UPDATE_PROGRESS, (e) => {
     const p = e.payload;
     const btn = busyBtn ?? $<HTMLButtonElement>("[data-u=install]");
     if (p.installing) { btn.textContent = "Устанавливаю… приложение перезапустится"; $(".upd-bar").style.width = "100%"; return; }

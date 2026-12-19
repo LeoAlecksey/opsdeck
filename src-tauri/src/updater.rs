@@ -2,6 +2,7 @@
 //! the project's private key; the app only installs packages whose signature matches the public
 //! key in tauri.conf.json.
 
+use crate::events;
 use crate::store::err;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -184,10 +185,10 @@ pub async fn update_install(app: AppHandle, version: Option<String>) -> Result<(
         .download_and_install(
             move |chunk, total| {
                 done += chunk as u64;
-                let _ = progress.emit("update-progress", json!({ "downloaded": done, "total": total }));
+                let _ = progress.emit(events::UPDATE_PROGRESS, json!({ "downloaded": done, "total": total }));
             },
             move || {
-                let _ = finished.emit("update-progress", json!({ "installing": true }));
+                let _ = finished.emit(events::UPDATE_PROGRESS, json!({ "installing": true }));
             },
         )
         .await

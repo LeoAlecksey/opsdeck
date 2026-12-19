@@ -5,6 +5,7 @@
 //! Used to turn a request in plain words into a shell command, with the user's notes as context.
 
 use crate::{
+    events,
     process,
     settings::{self, Settings},
     store,
@@ -541,12 +542,12 @@ pub async fn ai_remove_model(app: AppHandle, id: String) -> Result<(), String> {
 }
 
 fn progress(app: &AppHandle, stage: &str, done: u64, total: u64) {
-    let _ = app.emit("ai-progress", serde_json::json!({ "stage": stage, "done": done, "total": total }));
+    let _ = app.emit(events::AI_PROGRESS, serde_json::json!({ "stage": stage, "done": done, "total": total }));
 }
 
 /// Проверка контрольной суммы уже скачанного файла: прогресс тот же, но интерфейс пишет «проверка».
 fn progress_check(app: &AppHandle, stage: &str, done: u64, total: u64) {
-    let _ = app.emit("ai-progress", serde_json::json!({ "stage": stage, "done": done, "total": total, "check": true }));
+    let _ = app.emit(events::AI_PROGRESS, serde_json::json!({ "stage": stage, "done": done, "total": total, "check": true }));
 }
 
 /// Сколько соединений открывать и с какого размера файла это вообще имеет смысл.
@@ -950,11 +951,11 @@ pub fn ai_install(app: AppHandle, state: tauri::State<AiState>) -> Result<(), St
         match res {
             Ok(()) => {
                 log::info!("ai: engine {ENGINE_TAG}{} and model installed", if use_gpu() { " (vulkan)" } else { "" });
-                let _ = app2.emit("ai-installed", serde_json::json!({ "ok": true }));
+                let _ = app2.emit(events::AI_INSTALLED, serde_json::json!({ "ok": true }));
             }
             Err(e) => {
                 log::warn!("ai install: {e}");
-                let _ = app2.emit("ai-installed", serde_json::json!({ "ok": false, "error": e }));
+                let _ = app2.emit(events::AI_INSTALLED, serde_json::json!({ "ok": false, "error": e }));
             }
         }
     });
@@ -1025,7 +1026,7 @@ pub(crate) async fn ensure_server(app: &AppHandle) -> Result<u16, String> {
             let port = launch(app, &cpu_bin, &model, Device::Cpu).await.map_err(|e| {
                 format!("видеокарта недоступна, а на процессоре модель тоже не запустилась ({e}) — выберите «Процессор» в ⚙ → Локальный ИИ и нажмите «Установить»")
             })?;
-            let _ = app.emit("ai-fallback", ());
+            let _ = app.emit(events::AI_FALLBACK, ());
             Ok(port)
         }
     }
@@ -1155,9 +1156,11 @@ pub fn remote_base(host: &str, port: &str) -> Option<String> {
     })
 }
 
-/// Настройки → провайдер: заполнены адрес и модель — внешний сервер,
-/// иначе — встроенный движок.
+/// The external server requires an explicit opt-in; saved connection details alone do not select it.
 pub fn provider_for(s: &Settings) -> AiProvider {
+    if !s.ai_remote_enabled {
+        return AiProvider::Local;
+    }
     if let (Some(base), model) = (remote_base(&s.ai_host, &s.ai_port), s.ai_model.trim()) {
         if !model.is_empty() {
             // the key lives in the OS keyring; `ai_api_key` is only set for a key typed just now (and in tests)
@@ -1419,7 +1422,7 @@ mod tests {
         assert!(b.problem.contains("не установлена"));
 
         // внешний сервер приложения — его и возьмёт агент
-        let remote = Settings { ai_host: "ollama.example.com".into(), ai_port: "11434".into(), ai_model: "qwen2.5-coder:14b".into(), ..Settings::default() };
+        let remote = Settings { ai_remote_enabled: true, ai_host: "ollama.example.com".into(), ai_port: "11434".into(), ai_model: "qwen2.5-coder:14b".into(), ..Settings::default() };
         let b = brain_of(&ModelChoice::default(), &remote, light.title, light.id, true);
         assert!(b.title.contains("qwen2.5-coder:14b"), "{}", b.title);
         assert!(!b.weak, "у внешнего сервера своя модель, лёгкая встроенная тут ни при чём");
@@ -1633,7 +1636,7 @@ mod tests {
     use crate::settings::Settings;
 
     fn settings(host: &str, port: &str, model: &str, key: &str) -> Settings {
-        Settings { ai_host: host.into(), ai_port: port.into(), ai_model: model.into(), ai_api_key: key.into(), ..Default::default() }
+        Settings { ai_remote_enabled: true, ai_host: host.into(), ai_port: port.into(), ai_model: model.into(), ai_api_key: key.into(), ..Default::default() }
     }
 
     #[test]
@@ -1654,6 +1657,7 @@ mod tests {
 
     #[test]
     fn provider() {
+        assert!(matches!(provider_for(&Settings { ai_host: "old.server".into(), ai_model: "qwen".into(), ..Default::default() }), AiProvider::Local));
         assert!(matches!(provider_for(&settings("", "", "", "")), AiProvider::Local));
         assert!(matches!(provider_for(&settings("h", "", "", "")), AiProvider::Local)); // нет модели
         match provider_for(&settings("10.0.0.2", "9999", " qwen ", " sk ")) {

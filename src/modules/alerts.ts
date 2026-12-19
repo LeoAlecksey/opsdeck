@@ -1,8 +1,9 @@
 import { locale } from "../i18n";
 import { helpBtn } from "./help-btn";
 import { icon } from "./icons";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./ipc";
 import { listen } from "@tauri-apps/api/event";
+import { ALERTS_CHANGED, ALERTS_POLL } from "./events";
 import { age } from "./k8s-details";
 import { registerProvider } from "./palette";
 import { ask, esc, toast } from "./ui";
@@ -424,8 +425,8 @@ export function mountAlerts(root: HTMLElement) {
     clearTimeout(soon);
     soon = window.setTimeout(load, 250);
   };
-  listen("alerts-changed", reload);
-  listen<string[]>("alerts-poll", (e) => showErrors(e.payload));
+  listen(ALERTS_CHANGED, reload);
+  listen<string[]>(ALERTS_POLL, (e) => showErrors(e.payload));
   window.addEventListener("view-shown", (e) => {
     if ((e as CustomEvent).detail !== "alerts") return;
     if (stale || !sources.length) { stale = false; load(); }

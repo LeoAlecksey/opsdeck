@@ -1,6 +1,6 @@
 import { helpBtn } from "./help-btn";
 import { icon } from "./icons";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./ipc";
 import { kpEntries, kpStatus, pickEntry } from "./keepass";
 import { pbTitles, pickEntry as pickPassbolt } from "./passbolt";
 import { pickEntry as pickGopass } from "./gopass";

@@ -4,6 +4,15 @@ import { test, expect } from "./fixtures";
 // In the dev server every module is its own request, so "loaded" = the module's file was requested (app.loaded).
 
 test.describe("lazy sections", () => {
+  test("sections beyond the basic set are separate chunks, loaded on the first open", async ({ app }) => {
+    await app.view("ssh");
+    expect(app.loaded("k8s.ts"), "Kubernetes is not loaded at startup").toBe(false);
+    expect(app.loaded("notes.ts"), "notes are not loaded at startup").toBe(false);
+    await app.view("k8s");
+    expect(app.loaded("k8s.ts")).toBe(true);
+    expect(app.loaded("notes.ts")).toBe(false);
+  });
+
   test("the IDE loads on the first open and works", async ({ app, page }) => {
     await app.view("ssh");
     expect(app.loaded("code.ts"), "the IDE is not loaded at startup").toBe(false);
@@ -50,6 +59,26 @@ test.describe("lazy sections", () => {
     await page.click('#sidebar button[data-view="code"]');
     await expect(page.locator("section.view:not([hidden]) .err")).toContainText("Не удалось загрузить раздел «IDE: код и git»");
     expect((await app.calls("log_ui")).some((c) => String(c.args.message).startsWith("view code:"))).toBe(true);
+  });
+});
+
+test.describe("the English dictionary", () => {
+  test("is not downloaded when the interface is Russian", async ({ app }) => {
+    await app.view("k8s");
+    expect(app.requested("/src/i18n-en.ts"), "the dictionary is a separate chunk").toBe(false);
+    expect(app.requested("/locales/en.json")).toBe(false);
+  });
+
+  test.describe("English", () => {
+    test.use({ demo: { lang: "en" } });
+    test("is in place before the interface is drawn", async ({ app, page }) => {
+      expect(app.requested("/locales/en.json")).toBe(true);
+      expect(
+        app.requestIndex("/locales/en.json"),
+        "the dictionary is fetched before the interface module that uses it",
+      ).toBeLessThan(app.requestIndex("/src/main.ts"));
+      await expect(page.locator('#sidebar button[data-view="terminal"] .sidebar-label')).toHaveText("Terminal + AI");
+    });
   });
 });
 

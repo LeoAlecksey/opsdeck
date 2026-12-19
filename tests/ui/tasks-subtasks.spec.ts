@@ -91,3 +91,27 @@ test.describe("task descriptions and subtasks", () => {
     expect((await app.called("task_describe")).args).toEqual({ path: "Задачи.md", line: 12, raw: "- [ ] Почистить registry 🔼", desc: "только старые теги" });
   });
 });
+
+test.describe("background refresh", () => {
+  test.use({ demo: { overrides: { tasks_list: TASKS } } });
+  test("a closed section is scanned every five minutes, an open one every minute", async ({ app, page }) => {
+    // fake timers from the start: the section's own timer must be under the fake clock
+    await page.clock.install();
+    await page.reload();
+    await expect(page.locator("#sidebar button[data-view]:visible").first()).toBeVisible();
+    await page.clock.runFor(1_000);
+    const scans = async () => (await app.calls("tasks_list")).length;
+    const base = await scans();
+
+    await page.clock.runFor(4 * 60_000);
+    expect(await scans(), "four closed minutes: no note scan").toBe(base);
+    await page.clock.runFor(60_000);
+    await expect.poll(scans, { message: "the fifth minute refreshes the badge" }).toBe(base + 1);
+
+    await app.view("tasks");
+    await expect(page.locator(".tk-row").first()).toBeVisible();
+    const opened = await scans();
+    await page.clock.runFor(60_000);
+    await expect.poll(scans, { message: "an open section refreshes every minute" }).toBeGreaterThan(opened);
+  });
+});

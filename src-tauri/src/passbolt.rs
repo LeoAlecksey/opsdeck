@@ -4,7 +4,7 @@
 //! only in memory and are dropped on lock / auto-lock. Secrets are fetched one by one when used:
 //! Passbolt logs every secret access, so the whole vault is never downloaded at unlock.
 
-use crate::{keepass, settings, store, store::err};
+use crate::{events, keepass, settings, store, store::err};
 use base64::Engine;
 use pgp::{
     composed::{
@@ -1019,7 +1019,7 @@ impl PassboltState {
             return false;
         }
         if let Some(app) = self.app.get() {
-            if let Err(e) = app.emit("pb-locked", reason) {
+            if let Err(e) = app.emit(events::PB_LOCKED, reason) {
                 log::warn!("passbolt: pb-locked event: {e}");
             }
         }

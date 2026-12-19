@@ -3,6 +3,7 @@
 use crate::store;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 const FILE: &str = "settings.json";
 
@@ -25,8 +26,8 @@ pub struct Settings {
     pub k8s_dirs: Vec<String>,
     /// check GitHub Releases for a newer version at startup
     pub update_auto_check: bool,
-    /// External AI server (Ollama, vLLM, LM Studio…): used instead of the built-in
-    /// local engine when `ai_host` and `ai_model` are both set.
+    /// External AI server is used only when explicitly enabled.
+    pub ai_remote_enabled: bool,
     pub ai_host: String,
     pub ai_port: String,
     pub ai_model: String,
@@ -55,6 +56,7 @@ impl Default for Settings {
             k8s_include_system: false,
             k8s_dirs: Vec::new(),
             update_auto_check: true,
+            ai_remote_enabled: false,
             ai_host: String::new(),
             ai_port: String::new(),
             ai_model: String::new(),
@@ -65,9 +67,33 @@ impl Default for Settings {
     }
 }
 
+/// settings.json is read on every terminal spawn and on many section commands, so the parsed copy is
+/// kept while the file stays the same. The stamp is what makes a save from the dialog, from another
+/// window or a hand edit show up on the next call.
 pub fn load() -> Settings {
-    store::load_json(FILE).unwrap_or_default()
+    let Ok(path) = store::config_dir().map(|d| d.join(FILE)) else { return Settings::default() };
+    let stamp = store::stamp(&path);
+    let mut cache = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(settings) = cached(cache.as_ref(), &path, &stamp) {
+        return settings;
+    }
+    let settings: Settings = store::load_json(FILE).unwrap_or_default();
+    *cache = Some((path, stamp, settings.clone()));
+    settings
 }
+
+/// `(path, size + mtime, parsed settings)` of the last read.
+type Cache = Option<(PathBuf, store::Stamp, Settings)>;
+
+static CACHE: Mutex<Cache> = Mutex::new(None);
+
+/// The cached settings when they came from this very file and it has not changed since.
+fn cached(cache: CacheRef<'_>, path: &Path, stamp: &store::Stamp) -> Option<Settings> {
+    let (cached_path, cached_stamp, settings) = cache?;
+    (cached_path == path && cached_stamp == stamp).then(|| settings.clone())
+}
+
+type CacheRef<'a> = Option<&'a (PathBuf, store::Stamp, Settings)>;
 
 #[tauri::command]
 pub async fn settings_get() -> Settings {
@@ -157,7 +183,10 @@ pub fn save(mut settings: Settings) -> Result<(), String> {
         let _ = crate::notes::remember(&canon, None);
         settings.obsidian_vault = canon;
     }
-    store::save_json(FILE, &settings)
+    store::save_json(FILE, &settings)?;
+    // the stamp check alone would miss a save on a filesystem with a coarse clock
+    CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+    Ok(())
 }
 
 #[tauri::command]
@@ -257,6 +286,42 @@ mod tests {
         for bad in ["winbox.sh", "notwinbox", "winbox32.exe", ""] {
             assert!(!is_winbox_name(bad), "{bad}");
         }
+    }
+
+    /// The parsed settings are reused until the file changes: another profile's path or a saved file
+    /// must not be served from the old copy.
+    #[test]
+    fn a_cached_read_is_used_only_while_the_file_is_unchanged() {
+        let path = PathBuf::from("/home/u/.config/opsdeck/settings.json");
+        let cache = Some((path.clone(), Some((120, None)), Settings::default()));
+        assert!(cached(cache.as_ref(), &path, &Some((120, None))).is_some());
+        assert!(cached(cache.as_ref(), &path, &Some((121, None))).is_none(), "a saved file is read again");
+        assert!(cached(cache.as_ref(), &path, &None).is_none(), "a deleted file is not served from the cache");
+        assert!(cached(cache.as_ref(), Path::new("/home/u/.config/opsdeck2/settings.json"), &Some((120, None))).is_none(), "another profile reads its own file");
+        assert!(cached(None, &path, &Some((120, None))).is_none());
+    }
+
+    /// A settings.json edited by hand (not through the app) is picked up on the next read, not only
+    /// after a restart.
+    #[test]
+    fn a_hand_edited_settings_file_is_read_again() {
+        let _guard = store::SETTINGS_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        store::save_json(FILE, &Settings { keepass_path: "/home/u/one.kdbx".into(), ..Default::default() }).unwrap();
+        assert_eq!(load().keepass_path, "/home/u/one.kdbx");
+        let path = store::config_dir().unwrap().join(FILE);
+        std::fs::write(&path, r#"{"keepass_path":"/home/u/two-longer.kdbx"}"#).unwrap();
+        assert_eq!(load().keepass_path, "/home/u/two-longer.kdbx");
+    }
+
+    /// Saving through the app refreshes the cache even when the file keeps its size (a replaced
+    /// path of the same length): the next terminal gets the new shell, not the old one.
+    #[test]
+    fn saving_settings_refreshes_the_cache() {
+        let _guard = store::SETTINGS_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        store::save_json(FILE, &Settings { keepass_path: "/home/u/aaa.kdbx".into(), ..Default::default() }).unwrap();
+        assert_eq!(load().keepass_path, "/home/u/aaa.kdbx");
+        save(Settings { keepass_path: "/home/u/bbb.kdbx".into(), ..Default::default() }).unwrap();
+        assert_eq!(load().keepass_path, "/home/u/bbb.kdbx");
     }
 
     #[test]

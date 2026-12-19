@@ -1,7 +1,7 @@
 import { appearance, setAppearance, type Appearance } from "./appearance";
 import { helpBtn } from "./help-btn";
 import { langSetting, locale, setLang, t } from "../i18n";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./ipc";
 import { ask, esc, toast } from "./ui";
 import { mountSnippets } from "./snippets";
 import { mountUpdates } from "./updates";
@@ -14,7 +14,8 @@ import { chatHistoryEnabled, forgetChatHistory, setChatHistoryEnabled } from "./
 import { AI_PROVIDERS, aiAgent, setAiAgent } from "./ai-agents";
 import { addThemes, allThemes, currentThemeName, isWindows, parseSchemes, setTheme } from "./themes";
 import { listen } from "@tauri-apps/api/event";
-import { cleanPath } from "./paths";
+import { AI_FALLBACK, AI_INSTALLED, AI_PROGRESS } from "./events";
+import { cleanPath, fmtSize } from "./paths";
 import { bindingFor, bindingLabel, bindingString, bindings, changedBinding, resetBindings, setBinding, SHORTCUTS } from "./keybindings";
 import { isMac } from "./mackeys";
 import { setSidebarMode, sidebarMode, type SidebarMode } from "./sidebar-layout";
@@ -136,7 +137,7 @@ function mountAi(el: HTMLElement) {
       }
     } catch (err) { toast(String(err), "err"); }
   });
-  listen<{ stage: string; done: number; total: number; check?: boolean }>("ai-progress", (e) => {
+  listen<{ stage: string; done: number; total: number; check?: boolean }>(AI_PROGRESS, (e) => {
     const p = e.payload;
     const bar = el.querySelector<HTMLElement>(".ai-prog");
     if (bar) { bar.hidden = false; (bar.firstElementChild as HTMLElement).style.width = p.total ? `${(100 * p.done) / p.total}%` : "5%"; }
@@ -145,11 +146,11 @@ function mountAi(el: HTMLElement) {
     const how = p.check ? ` — ${t("проверка контрольной суммы")}` : "";
     if (s) s.textContent = `${what}${how} — ${(p.done / 1048576).toFixed(0)}${p.total ? ` / ${(p.total / 1048576).toFixed(0)}` : ""} ${t("МБ")}`;
   });
-  listen("ai-fallback", () => {
+  listen(AI_FALLBACK, () => {
     toast("Видеокарта недоступна — локальный ИИ работает на процессоре");
     draw();
   });
-  listen<{ ok: boolean; error?: string }>("ai-installed", (e) => {
+  listen<{ ok: boolean; error?: string }>(AI_INSTALLED, (e) => {
     if (e.payload.ok) toast("Локальный ИИ установлен — в терминале Ctrl+Shift+K или кнопка ✦ ИИ");
     else toast(`Локальный ИИ: ${e.payload.error}`, "err");
     draw();
@@ -162,7 +163,7 @@ type Settings = {
   keepass_path: string; keepass_keyfile: string; keepass_lock_minutes: number; keepass_keep_open: boolean;
   passbolt_lock_minutes: number; passbolt_keep_open: boolean;
   obsidian_vault: string; winbox_path: string; k8s_include_system: boolean; k8s_dirs: string[]; update_auto_check: boolean;
-  ai_host: string; ai_port: string; ai_model: string;
+  ai_remote_enabled: boolean; ai_host: string; ai_port: string; ai_model: string;
   /** only sent when the user typed a new key; the saved one stays in the OS keyring */
   ai_api_key?: string; ai_key_saved?: boolean;
   /** Windows: shell for new tabs ("" — PowerShell) */
@@ -277,6 +278,7 @@ export function mountSettings(root: HTMLElement) {
         <hr />
           <div class="ai-remote">
             <h4 class="settings-subtitle">Внешний сервер</h4>
+            <label class="check"><input type="checkbox" name="ai_remote_enabled" /> Использовать внешний ИИ-сервер вместо локальной модели</label>
             <p class="muted">Внешний ИИ-сервер (Ollama, vLLM, LM Studio — любой с OpenAI-совместимым /v1)</p>
             <div class="ai-remote-row">
               <label class="ai-remote-host">Адрес <input name="ai_host" spellcheck="false" placeholder="localhost" /></label>
@@ -293,7 +295,7 @@ export function mountSettings(root: HTMLElement) {
               <span class="spacer"></span>
               <button type="button" class="ghost" data-ai-test>Проверить</button>
             </div>
-            <details class="settings-explanation"><summary>Справка</summary><p class="muted hint">Заполнено — запросы идут на этот сервер вместо встроенного движка (кнопка «Проверить» запрашивает список моделей). Адрес может быть и полным URL (http://…). API-ключ хранится в системном хранилище паролей.</p></details>
+            <details class="settings-explanation"><summary>Справка</summary><p class="muted hint">Только при включённой галочке запросы идут на этот сервер вместо встроенного движка. Кнопка «Проверить» запрашивает список моделей. Адрес может быть и полным URL (http://…). API-ключ хранится в системном хранилище паролей.</p></details>
             <p class="muted hint warn ai-remote-warn" hidden></p>
           </div>
         </fieldset>
@@ -345,7 +347,8 @@ export function mountSettings(root: HTMLElement) {
         </dialog>
       </fieldset>
       <fieldset class="log-field"><legend>Журнал</legend>
-        <details class="settings-explanation"><summary>Справка</summary><p class="muted hint">Ошибки, зависания интерфейса (с командой, которая в этот момент выполнялась), падения и медленные операции пишутся в файл: <code class="log-path">…</code></p></details>
+        <details class="settings-explanation"><summary>Справка</summary><p class="muted hint">Ошибки, зависания интерфейса (с командой, которая в этот момент выполнялась), падения и медленные операции пишутся в файл:</p></details>
+        <p class="muted log-meta">Файл: <code class="log-path">…</code> · <span class="log-size"></span></p>
         <div class="row"><button type="button" class="ghost" data-log="problems">Показать ошибки и зависания</button><button type="button" class="ghost" data-log="all">Весь журнал (хвост)</button><button type="button" class="ghost" data-log="open">Открыть папку</button></div>
         <pre class="log-view" hidden></pre>
       </fieldset>
@@ -554,17 +557,26 @@ export function mountSettings(root: HTMLElement) {
   window.addEventListener("term-font-family", syncFontFamily);
   fillFonts();
   syncFontFamily();
-  invoke<string>("logs_path").then((p) => (root.querySelector(".log-path")!.textContent = p)).catch(() => { });
+  const loadLogInfo = () => invoke<{ path: string; size: number }>("logs_info").then((info) => {
+    root.querySelector(".log-path")!.textContent = info.path;
+    root.querySelector(".log-size")!.textContent = fmtSize(info.size);
+  }).catch(() => {});
+  void loadLogInfo();
   root.querySelector<HTMLElement>(".log-field")!.addEventListener("click", async (e) => {
     const act = (e.target as HTMLElement).closest<HTMLElement>("[data-log]")?.dataset.log;
     if (!act) return;
-    if (act === "open") return void invoke("logs_open").catch((err) => toast(String(err), "err"));
+    if (act === "open") {
+      await invoke("logs_open").catch((err) => toast(String(err), "err"));
+      void loadLogInfo();
+      return;
+    }
     const view = root.querySelector<HTMLElement>(".log-view")!;
     view.hidden = false;
     view.textContent = "загрузка…";
     const text = await invoke<string>("logs_tail", { lines: 300, onlyProblems: act === "problems" }).catch((err) => String(err));
     view.textContent = text || t(act === "problems" ? "Проблем не записано ✓" : "Журнал пуст");
     view.scrollTop = view.scrollHeight;
+    void loadLogInfo();
   });
   const f = (n: keyof Settings) => form.elements.namedItem(n) as HTMLInputElement;
 
@@ -689,6 +701,7 @@ export function mountSettings(root: HTMLElement) {
       k8s_include_system: f("k8s_include_system").checked,
       k8s_dirs: [...k8sDirs],
       update_auto_check: f("update_auto_check").checked,
+      ai_remote_enabled: f("ai_remote_enabled").checked,
       ai_host: f("ai_host").value.trim(), ai_port: f("ai_port").value.trim(), ai_model: f("ai_model").value.trim(),
       ai_api_key: f("ai_api_key").value.trim(),
       term_shell: f("term_shell").value,
@@ -705,7 +718,7 @@ export function mountSettings(root: HTMLElement) {
   function remoteWarn() {
     const host = f("ai_host").value.trim(), model = f("ai_model").value.trim();
     const warn = root.querySelector<HTMLElement>(".ai-remote-warn")!;
-    if (!host || !model) { warn.hidden = true; return; }
+    if (!f("ai_remote_enabled").checked || !host || !model) { warn.hidden = true; return; }
     const url = /^https?:\/\//.test(host) ? host : `http://${host}:${f("ai_port").value.trim() || "11434"}`;
     let hostname = host;
     try { hostname = new URL(url).hostname; } catch { /* keep as typed */ }
@@ -717,6 +730,7 @@ export function mountSettings(root: HTMLElement) {
     warn.hidden = false;
   }
   for (const n of ["ai_host", "ai_port", "ai_model"] as const) f(n).addEventListener("input", remoteWarn);
+  f("ai_remote_enabled").addEventListener("change", remoteWarn);
   root.querySelector<HTMLElement>("[data-ai-key-clear]")!.addEventListener("click", async () => {
     if ((await ask("Забыть API-ключ", "Удалить сохранённый ключ внешнего ИИ-сервера из хранилища паролей?", { ok: "Удалить", danger: true })) === null) return;
     await invoke("ai_key_clear").catch(() => { });

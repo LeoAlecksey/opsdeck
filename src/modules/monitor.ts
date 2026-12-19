@@ -3,12 +3,13 @@
  * Each host is probed over ssh by key (never asks for a password) or over a session already open
  * in OpsDeck; the connection is kept for the next refresh. Linux hosts only (/proc).
  */
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./ipc";
 import { helpBtn } from "./help-btn";
 import { icon } from "./icons";
 import { isWindows } from "./themes";
 import { ask, esc } from "./ui";
 import { natCmp } from "./natsort";
+import { newLife } from "./life";
 
 type SshHost = { id: string; name: string; group: string; host: string; user: string };
 type ConfigHost = { alias: string; group: string; hostname: string; user: string };
@@ -45,6 +46,8 @@ export function targets(list: { hosts: SshHost[]; config: ConfigHost[] }): Targe
 }
 
 export function mountMonitor(root: HTMLElement) {
+  // the section can be turned off: then its timer and window listeners go with it
+  const life = newLife();
   root.innerHTML = `
     <div class="page mon">
       <div class="page-head">
@@ -151,13 +154,40 @@ export function mountMonitor(root: HTMLElement) {
     const st = state.get(t.key) ?? {};
     if (st.busy) return;
     state.set(t.key, { ...st, busy: true });
+    queueCard(t);
     try {
       const stats = await invoke<Stats>("mon_probe", { target: t.key });
       state.set(t.key, { stats, at: Date.now() });
     } catch (e) {
       state.set(t.key, { error: String(e), at: Date.now() });
     }
-    if (!root.hidden) draw();
+    queueCard(t);
+  }
+
+  // Один ответ — одна карточка: раньше каждый probe перестраивал всю доску, и за цикл
+  // с N хостами это было N полных innerHTML. Карточки копятся и обновляются одним кадром.
+  let cardFrame = 0;
+  const dirtyCards = new Set<string>();
+  function queueCard(t: Target) {
+    dirtyCards.add(t.key);
+    if (cardFrame) return;
+    cardFrame = requestAnimationFrame(() => {
+      cardFrame = 0;
+      const keys = [...dirtyCards];
+      dirtyCards.clear();
+      if (root.hidden) return;
+      const visible = shown();
+      let structureChanged = false;
+      for (const key of keys) {
+        const el = board.querySelector<HTMLElement>(`.mon-card[data-k="${CSS.escape(key)}"]`);
+        const target = visible.find((x) => x.key === key);
+        if (!target) continue;
+        // no card means the group is folded now: its summary (tally) needs the full pass
+        if (!el) { structureChanged = true; continue; }
+        el.outerHTML = card(target);
+      }
+      if (structureChanged) draw();
+    });
   }
 
   /** All hosts, a few at a time. */
@@ -244,8 +274,8 @@ export function mountMonitor(root: HTMLElement) {
       saveChosen();
       draw();
     };
-    document.addEventListener("pointermove", move);
-    document.addEventListener("pointerup", up);
+    life.on(document, "pointermove", move);
+    life.on(document, "pointerup", up);
   });
 
   board.addEventListener("click", async (e) => {
@@ -277,11 +307,12 @@ export function mountMonitor(root: HTMLElement) {
     }
   });
 
-  window.addEventListener("view-shown", async (e) => {
+  life.on(window, "view-shown", async (e) => {
     if ((e as CustomEvent).detail !== "monitor") return;
     await loadTargets();
     refresh();
   });
-  document.addEventListener("visibilitychange", () => { if (!document.hidden && !root.hidden) refresh(); });
+  life.on(document, "visibilitychange", () => { if (!document.hidden && !root.hidden) refresh(); });
   schedule();
+  return () => { life.dispose(); clearInterval(timer); };
 }

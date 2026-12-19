@@ -1,9 +1,11 @@
 import { helpBtn } from "./help-btn";
 import { icon } from "./icons";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./ipc";
 import { listen } from "@tauri-apps/api/event";
+import { PB_LOCKED } from "./events";
 import { esc, overlay, toast } from "./ui";
 import { registerProvider } from "./palette";
+import { newLife } from "./life";
 
 export type PbStatus = {
   configured: boolean; unlocked: boolean; mfa: string[]; url: string; user: string; server_fingerprint: string;
@@ -193,6 +195,7 @@ registerProvider(async () => {
 });
 
 export function mountPassbolt(root: HTMLElement) {
+  const life = newLife();
   root.innerHTML = `<div class="page kp"><div class="kp-body"></div></div>`;
   const body = root.querySelector<HTMLElement>(".kp-body")!;
   let selected: PbEntry | null = null;
@@ -307,11 +310,15 @@ export function mountPassbolt(root: HTMLElement) {
     };
   }
 
-  listen<string | null>("pb-locked", (e) => {
+  const locked = listen<string | null>(PB_LOCKED, (e) => {
     selected = null;
     if (e.payload) toast(e.payload, "err");
     render();
   });
-  window.addEventListener("view-shown", (e) => { if ((e as CustomEvent).detail === "passbolt") render(); });
+  life.on(window, "view-shown", (e) => { if ((e as CustomEvent).detail === "passbolt") render(); });
   render();
+  return () => {
+    life.dispose();
+    void locked.then((un) => un()).catch(() => {});
+  };
 }

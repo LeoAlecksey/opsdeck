@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./ipc";
 import { targets, type Target } from "./monitor";
 import { natCmp } from "./natsort";
 import { esc, overlay } from "./ui";

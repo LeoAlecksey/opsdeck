@@ -4,6 +4,7 @@
 //! CLAUDE_CODE_SSE_PORT and connects on its own; it then sees note selections / @-mentions and
 //! can ask OpsDeck to open a note.
 
+use crate::events;
 use crate::store::err;
 use futures::{SinkExt, StreamExt};
 use serde_json::{json, Value};
@@ -186,7 +187,7 @@ fn clients(app: &AppHandle) -> usize {
 }
 
 fn emit_status(app: &AppHandle) {
-    let _ = app.emit("ide-status", clients(app));
+    let _ = app.emit(events::IDE_STATUS, clients(app));
 }
 
 fn broadcast(state: &IdeState, method: &str, params: Value) {
@@ -258,7 +259,7 @@ fn call_tool(app: &AppHandle, params: &Value) -> Result<Value, (i64, String)> {
         },
         "openFile" => {
             let path = args["filePath"].as_str().unwrap_or_default().to_string();
-            let _ = app.emit("ide-open-file", &path);
+            let _ = app.emit(events::IDE_OPEN_FILE, &path);
             text(format!("Opened file: {path}"))
         }
         "getDiagnostics" => text("[]"),

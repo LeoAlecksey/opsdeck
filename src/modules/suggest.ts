@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./ipc";
 import type { IDecoration, Terminal } from "@xterm/xterm";
 import type { ShellBlocks } from "./blocks";
 

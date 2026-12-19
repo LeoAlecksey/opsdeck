@@ -6,7 +6,7 @@
  * Сведения об окружении окна бэкенд кладёт в `window.__OPSDECK_PROFILE__` до загрузки страницы —
  * так страница сразу знает, рисовать рабочее место или выбор окружения.
  */
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./ipc";
 import { esc, overlay, toast } from "./ui";
 import { t } from "../i18n";
 import { COLORS, DEFAULT_ID, displayName, initials, normColor } from "./profilekit";

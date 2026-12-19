@@ -285,3 +285,24 @@ test.describe("Russian layout", () => {
     await expect.poll(async () => (await written()).slice(before)).toBe("\x03\x12\x1bb");
   });
 });
+
+test.describe("resource bar", () => {
+  // fake timers from the start: the bar's own timers must be under the fake clock
+  test("an ssh host is probed every 10 s, not every 2.5 s", async ({ app, page }) => {
+    await page.clock.install();
+    await page.reload();
+    await expect(page.locator("#sidebar button[data-view]:visible").first()).toBeVisible();
+    await app.override("sys_remote", { host: "bastion", remote: true, cpu: 10, cores: 4, load: [0.1, 0.1, 0.1], mem_used: 1, mem_total: 2, swap_used: 0, swap_total: 0, disk_mount: "/", disk_used: 1, disk_total: 2, uptime: 10 });
+    const probes = async () => (await app.calls("sys_remote")).length;
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent("open-terminal", { detail: { program: "ssh", args: ["bastion"], title: "bastion" } })));
+
+    await page.clock.runFor(3_000);
+    await expect.poll(probes, { message: "the first probe of the ssh host" }).toBe(1);
+    await expect(page.locator(".sysbar")).toContainText("bastion");
+
+    await page.clock.runFor(8_000); // 11 s: three ticks, all within 10 s of the first probe
+    expect(await probes(), "no new ssh command before 10 s").toBe(1);
+    await page.clock.runFor(4_000); // 15 s: the 10 s mark has passed
+    await expect.poll(probes, { message: "the next probe" }).toBe(2);
+  });
+});

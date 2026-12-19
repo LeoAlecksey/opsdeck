@@ -5,17 +5,89 @@
 
 use crate::store::err;
 use serde::Serialize;
-use std::{collections::HashMap, path::PathBuf, sync::Mutex, time::Duration};
-use sysinfo::{Disks, System};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+use sysinfo::{DiskRefreshKind, Disks, System};
 use tauri::{AppHandle, Manager, State};
 
 #[derive(Default)]
 pub struct SysState {
     sys: Mutex<Option<System>>,
+    /// this machine's mount list and when it was read, see [`Mounts`]
+    mounts: Mutex<Option<Mounts>>,
     /// last /proc/stat (busy, total) per remote target, for CPU% between two samples
     prev: Mutex<HashMap<String, (u64, u64)>>,
     /// monitoring board on Windows, which has no ControlMaster: a long-lived ssh per host
     sessions: crate::sysmon_session::Sessions,
+}
+
+/// `Disks::new_with_refreshed_list` walks every mount point, and the bar asks every 2.5 s. The list
+/// changes rarely, so it is re-read once a minute; between reads only the home mount's free space
+/// is refreshed (one cheap system call).
+struct Mounts {
+    disks: Disks,
+    read: Instant,
+    #[cfg(test)]
+    reads: usize,
+}
+
+struct DiskUsage {
+    mount: String,
+    total: u64,
+    used: u64,
+}
+
+impl Mounts {
+    fn new() -> Self {
+        Self {
+            disks: Disks::new_with_refreshed_list(),
+            read: Instant::now(),
+            #[cfg(test)]
+            reads: 1,
+        }
+    }
+
+    fn usage(&mut self, home: &Path) -> Option<DiskUsage> {
+        self.usage_at(home, Instant::now())
+    }
+
+    fn usage_at(&mut self, home: &Path, now: Instant) -> Option<DiskUsage> {
+        if now.duration_since(self.read) >= MOUNTS_TTL {
+            self.disks.refresh(true);
+            self.read = now;
+            #[cfg(test)]
+            {
+                self.reads += 1;
+            }
+        }
+        let idx = covering_mount(
+            self.disks.list().iter().enumerate().map(|(i, d)| (i, d.mount_point())),
+            home,
+        )?;
+        let disk = &mut self.disks.list_mut()[idx];
+        // free space moves every second; the disk's description does not
+        disk.refresh_specifics(DiskRefreshKind::nothing().with_storage());
+        let total = disk.total_space();
+        Some(DiskUsage {
+            mount: disk.mount_point().to_string_lossy().into_owned(),
+            total,
+            used: total.saturating_sub(disk.available_space()),
+        })
+    }
+}
+
+const MOUNTS_TTL: Duration = Duration::from_secs(60);
+
+/// The longest mount point that contains `path`: home may be a separate mount, and `/` always fits.
+fn covering_mount<'a>(mounts: impl Iterator<Item = (usize, &'a Path)>, path: &Path) -> Option<usize> {
+    mounts
+        .filter(|(_, m)| path.starts_with(m))
+        .max_by_key(|(_, m)| m.as_os_str().len())
+        .map(|(i, _)| i)
 }
 
 #[derive(Serialize, Default)]
@@ -80,18 +152,13 @@ pub async fn sys_local(app: AppHandle) -> Result<Stats, String> {
 fn local(state: &SysState) -> Stats {
     let mut guard = state.sys.lock().unwrap();
     let sys = guard.get_or_insert_with(System::new);
-    // CPU usage is the delta since the previous call (the bar polls every ~2 s)
+    // CPU usage is the delta since the previous call (the bar polls every 2.5 s)
     sys.refresh_cpu_usage();
     sys.refresh_memory();
     let load = System::load_average();
     // the disk holding the home directory (most relevant for "is my disk full")
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
-    let disks = Disks::new_with_refreshed_list();
-    let disk = disks
-        .list()
-        .iter()
-        .filter(|d| home.starts_with(d.mount_point()))
-        .max_by_key(|d| d.mount_point().as_os_str().len());
+    let disk = state.mounts.lock().unwrap().get_or_insert_with(Mounts::new).usage(&home);
     Stats {
         host: System::host_name().unwrap_or_default(),
         remote: false,
@@ -102,9 +169,9 @@ fn local(state: &SysState) -> Stats {
         mem_total: sys.total_memory(),
         swap_used: sys.used_swap(),
         swap_total: sys.total_swap(),
-        disk_mount: disk.map(|d| d.mount_point().to_string_lossy().into_owned()).unwrap_or_default(),
-        disk_used: disk.map(|d| d.total_space() - d.available_space()).unwrap_or(0),
-        disk_total: disk.map(|d| d.total_space()).unwrap_or(0),
+        disk_mount: disk.as_ref().map(|d| d.mount.clone()).unwrap_or_default(),
+        disk_used: disk.as_ref().map(|d| d.used).unwrap_or(0),
+        disk_total: disk.as_ref().map(|d| d.total).unwrap_or(0),
         uptime: System::uptime(),
     }
 }
@@ -332,6 +399,28 @@ mod tests {
             assert!(unix.contains("OpsDeck"), "{unix}");
             assert!(!unix.contains("Windows"), "{unix}");
         }
+    }
+
+    /// The bar asks every 2.5 s: walking every mount point on each ask was wasted work.
+    #[test]
+    fn the_mount_list_is_read_once_a_minute() {
+        let mut m = Mounts::new();
+        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+        let start = Instant::now();
+        m.usage_at(&home, start);
+        m.usage_at(&home, start + Duration::from_secs(2));
+        assert_eq!(m.reads, 1, "a second poll must not re-read the mounts");
+        m.usage_at(&home, start + Duration::from_secs(61));
+        assert_eq!(m.reads, 2, "after a minute the mount list is re-read");
+    }
+
+    #[test]
+    fn the_longest_mount_that_contains_the_home_wins() {
+        let mounts = [Path::new("/"), Path::new("/home"), Path::new("/home/ops")];
+        let idx = |p: &str| covering_mount(mounts.iter().enumerate().map(|(i, m)| (i, *m)), Path::new(p));
+        assert_eq!(idx("/home/ops/notes"), Some(2), "the deepest mount, not /");
+        assert_eq!(idx("/srv/data"), Some(0));
+        assert_eq!(covering_mount(std::iter::empty::<(usize, &Path)>(), Path::new("/srv")), None);
     }
 
     fn v(a: &[&str]) -> Vec<String> {

@@ -1,5 +1,6 @@
 //! Network/DNS utilities. Runs the system binaries (no shell) and streams output line by line.
 
+use crate::events;
 use crate::process;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, process::Stdio, sync::Mutex};
@@ -161,7 +162,7 @@ pub async fn tool_run(
         cmd.spawn().map_err(|e| format!("{program}: {e}"))?
     };
 
-    let line_event = format!("tool-line-{run_id}");
+    let line_event = events::tool_line(&run_id);
     let out = pump(app.clone(), line_event.clone(), "out", child.stdout.take().unwrap());
     let err = pump(app.clone(), line_event, "err", child.stderr.take().unwrap());
 
@@ -181,7 +182,7 @@ pub async fn tool_run(
         })
         .await;
         app.state::<ToolState>().running.lock().unwrap().remove(&run_id);
-        let _ = app.emit(&format!("tool-exit-{run_id}"), code);
+        let _ = app.emit(&events::tool_exit(&run_id), code);
     });
     Ok(cmdline)
 }
@@ -214,8 +215,8 @@ async fn port_check(app: AppHandle, run_id: String, req: ToolRequest) -> Result<
             Ok(Err(e)) => (format!("{target}:{port} закрыт или недоступен: {e}"), 1, "err"),
             Err(_) => (format!("{target}:{port}: нет ответа за 3 с (фильтруется?)"), 1, "err"),
         };
-        let _ = app.emit(&format!("tool-line-{run_id}"), Line { stream, text });
-        let _ = app.emit(&format!("tool-exit-{run_id}"), Some(code));
+        let _ = app.emit(&events::tool_line(&run_id), Line { stream, text });
+        let _ = app.emit(&events::tool_exit(&run_id), Some(code));
     });
     Ok(cmdline)
 }

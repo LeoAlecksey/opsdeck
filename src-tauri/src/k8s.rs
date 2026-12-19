@@ -2,6 +2,7 @@
 //! Interactive things (exec, port-forward, a shell bound to a context) run `kubectl` in a
 //! terminal tab with KUBECONFIG pointing at a single-context file from `k8s_shell_config`.
 
+use crate::events;
 use futures::{AsyncBufReadExt, StreamExt};
 use k8s_openapi::api::core::v1::{Pod, Secret};
 use kube::{
@@ -181,8 +182,54 @@ pub fn terminal_kubeconfig() -> Option<String> {
 }
 
 fn read_yaml(path: &Path) -> Result<Value, String> {
+    let stamp = crate::store::stamp(path);
+    if stamp.is_some() {
+        let cache = CONFIGS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((_, _, cfg)) = cache.iter().find(|(p, s, _)| p == path && *s == stamp) {
+            return Ok(cfg.clone());
+        }
+    }
     let raw = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    serde_yaml_ng::from_str(&raw).map_err(|e| format!("{}: {e}", path.display()))
+    let cfg: Value = serde_yaml_ng::from_str(&raw).map_err(|e| format!("{}: {e}", path.display()))?;
+    #[cfg(test)]
+    count_parse(path);
+    if let Some(stamp) = stamp.filter(|(size, _)| *size <= MAX_CACHED_SIZE) {
+        let mut cache = CONFIGS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if cache.len() >= MAX_CACHED_CONFIGS {
+            cache.clear();
+        }
+        cache.push((path.to_path_buf(), Some(stamp), cfg.clone()));
+    }
+    Ok(cfg)
+}
+
+/// Parsed kubeconfigs by path. Opening the Kubernetes section used to re-read and re-parse every
+/// file from ~/.kube, the store and the configured folders on each refresh; a file whose size or
+/// modification time changed is read again, an unchanged one is cloned from here.
+static CONFIGS: std::sync::Mutex<Vec<(PathBuf, crate::store::Stamp, Value)>> =
+    std::sync::Mutex::new(Vec::new());
+const MAX_CACHED_CONFIGS: usize = 64;
+/// A folder may list large manifests too; kubeconfigs are small, so only those are kept in memory.
+const MAX_CACHED_SIZE: u64 = 256 * 1024;
+
+#[cfg(test)]
+static PARSES: std::sync::Mutex<Vec<(PathBuf, usize)>> = std::sync::Mutex::new(Vec::new());
+
+/// How many times this exact file went through the YAML parser; other tests use other paths, so the
+/// count stays exact while tests run in parallel.
+#[cfg(test)]
+fn parses(path: &Path) -> usize {
+    let all = PARSES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    all.iter().find(|(p, _)| p == path).map_or(0, |(_, n)| *n)
+}
+
+#[cfg(test)]
+fn count_parse(path: &Path) {
+    let mut all = PARSES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    match all.iter_mut().find(|(p, _)| p == path) {
+        Some((_, n)) => *n += 1,
+        None => all.push((path.to_path_buf(), 1)),
+    }
 }
 
 fn named<'a>(cfg: &'a Value, list: &str, name: &str) -> Option<&'a Value> {
@@ -594,6 +641,7 @@ const KINDS: &[(&str, &str, &str, &str, bool)] = &[
     ("apps", "v1", "StatefulSet", "statefulsets", true),
     ("apps", "v1", "DaemonSet", "daemonsets", true),
     ("apps", "v1", "ReplicaSet", "replicasets", true),
+    ("autoscaling", "v2", "HorizontalPodAutoscaler", "horizontalpodautoscalers", true),
     ("batch", "v1", "Job", "jobs", true),
     ("batch", "v1", "CronJob", "cronjobs", true),
     ("", "v1", "Service", "services", true),
@@ -967,6 +1015,43 @@ async fn merge_patch(state: &K8sState, ctx: &Ctx, what: &str, kind: &str, ns: &s
     .map_err(|e| describe(&e))
 }
 
+
+/// Force an External Secrets Operator refresh without reading the generated Kubernetes Secret.
+fn is_external_secret_resource(kind: &str) -> bool {
+    let Some(rest) = kind.strip_prefix("crd:") else { return false };
+    let parts: Vec<&str> = rest.split('/').collect();
+    let [group, version, plural, resource_kind, namespaced] = parts[..] else { return false };
+    group == "external-secrets.io"
+        && !version.is_empty()
+        && plural == "externalsecrets"
+        && resource_kind == "ExternalSecret"
+        && namespaced == "true"
+}
+
+fn external_secret_force_sync_patch(timestamp: i64) -> Value {
+    json!({ "metadata": { "annotations": { "force-sync": timestamp.to_string() } } })
+}
+
+#[tauri::command]
+pub async fn k8s_external_secret_sync(
+    state: State<'_, K8sState>,
+    ctx: Ctx,
+    kind: String,
+    namespace: String,
+    name: String,
+) -> Result<(), String> {
+    ensure_writable(&ctx)?;
+    if !is_external_secret_resource(&kind) {
+        return Err("force sync is only supported for ExternalSecret resources".into());
+    }
+    if namespace.trim().is_empty() || name.trim().is_empty() {
+        return Err("namespace and name are required".into());
+    }
+    // Milliseconds avoid duplicate annotation values when a user retries within one second.
+    let patch = external_secret_force_sync_patch(chrono::Utc::now().timestamp_millis());
+    merge_patch(&state, &ctx, &format!("force sync ExternalSecret/{name}"), &kind, &namespace, &name, patch).await
+}
+
 /// Same as `kubectl rollout restart`.
 #[tauri::command]
 pub async fn k8s_restart(
@@ -1026,12 +1111,13 @@ pub async fn k8s_logs_start(
     if let Some(old) = state.logs.lock().unwrap().insert(id.clone(), tx) {
         let _ = old.send(());
     }
+    let place = format!("{}/{}", req.namespace, req.pod);
 
     tauri::async_runtime::spawn(async move {
         let mut lines = reader.lines();
         let mut batch: Vec<String> = Vec::new();
         let mut tick = tokio::time::interval(Duration::from_millis(100));
-        let data_event = format!("k8s-log-{id}");
+        let data_event = events::k8s_log(&id);
         let error = loop {
             tokio::select! {
                 _ = &mut rx => break None,
@@ -1043,7 +1129,10 @@ pub async fn k8s_logs_start(
                         batch.push(l);
                         if batch.len() >= 1000 { let _ = app.emit(&data_event, std::mem::take(&mut batch)); }
                     }
-                    Some(Err(e)) => break Some(e.to_string()),
+                    Some(Err(e)) => {
+                        log::warn!("k8s logs {place}: {e}");
+                        break Some(e.to_string());
+                    }
                     None => break None,
                 },
             }
@@ -1051,7 +1140,7 @@ pub async fn k8s_logs_start(
         if !batch.is_empty() {
             let _ = app.emit(&data_event, batch);
         }
-        let _ = app.emit(&format!("k8s-log-end-{id}"), error);
+        let _ = app.emit(&events::k8s_log_end(&id), error);
     });
     Ok(())
 }
@@ -1136,7 +1225,7 @@ pub async fn k8s_logs_workload_start(
     {
         let app = app.clone();
         let mut stop = stop_rx.clone();
-        let event = format!("k8s-log-{id}");
+        let event = events::k8s_log(&id);
         tauri::async_runtime::spawn(async move {
             let mut batch: Vec<PodLine> = Vec::new();
             let mut tick = tokio::time::interval(Duration::from_millis(150));
@@ -1159,16 +1248,24 @@ pub async fn k8s_logs_workload_start(
     let tail = req.tail.unwrap_or(200);
     let timestamps = req.timestamps.unwrap_or(false);
     let only = req.container.filter(|c| !c.is_empty());
+    let what = format!("{}/{}/{}", req.kind, req.namespace, req.name);
     tauri::async_runtime::spawn(async move {
         let active: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<(String, String)>>> = Default::default();
         let mut stream = watcher(pods.clone(), watcher::Config::default().labels(&selector)).default_backoff().boxed();
         let mut stop = stop_rx.clone();
-        let pods_event = format!("k8s-log-pods-{id}");
+        let pods_event = events::k8s_log_pods(&id);
         let mut known: std::collections::BTreeSet<String> = Default::default();
         loop {
             let ev = tokio::select! {
                 _ = stop.changed() => break,
-                ev = stream.next() => match ev { Some(Ok(ev)) => ev, Some(Err(_)) => continue, None => break },
+                ev = stream.next() => match ev {
+                    Some(Ok(ev)) => ev,
+                    Some(Err(e)) => {
+                        log::warn!("k8s workload logs {what}: pod watch: {e}");
+                        continue;
+                    }
+                    None => break,
+                },
             };
             let (pod, removed) = match ev {
                 watcher::Event::Apply(p) | watcher::Event::InitApply(p) => (p, false),
@@ -1203,18 +1300,26 @@ pub async fn k8s_logs_workload_start(
                     ..Default::default()
                 };
                 let (pods, tx, active, mut stop) = (pods.clone(), line_tx.clone(), active.clone(), stop_rx.clone());
+                let what = what.clone();
                 tauri::async_runtime::spawn(async move {
-                    if let Ok(reader) = pods.log_stream(&key.0, &lp).await {
-                        let mut lines = reader.lines();
-                        loop {
-                            tokio::select! {
-                                _ = stop.changed() => break,
-                                l = lines.next() => match l {
-                                    Some(Ok(line)) => { if tx.send(PodLine { pod: key.0.clone(), container: key.1.clone(), line }).is_err() { break; } }
-                                    _ => break,
-                                },
+                    match pods.log_stream(&key.0, &lp).await {
+                        Ok(reader) => {
+                            let mut lines = reader.lines();
+                            loop {
+                                tokio::select! {
+                                    _ = stop.changed() => break,
+                                    l = lines.next() => match l {
+                                        Some(Ok(line)) => { if tx.send(PodLine { pod: key.0.clone(), container: key.1.clone(), line }).is_err() { break; } }
+                                        Some(Err(e)) => {
+                                            log::warn!("k8s logs {what}: pod {}/{}: {e}", key.0, key.1);
+                                            break;
+                                        }
+                                        None => break,
+                                    },
+                                }
                             }
                         }
+                        Err(e) => log::warn!("k8s logs {what}: pod {}/{}: {e}", key.0, key.1),
                     }
                     // container stopped/restarted: allow a new stream on the next pod update
                     active.lock().unwrap().remove(&key);
@@ -1251,7 +1356,11 @@ pub async fn k8s_watch_start(
     if let Some(old) = state.watches.lock().unwrap().insert(id.clone(), tx) {
         let _ = old.send(());
     }
-    let event = format!("k8s-watch-{id}");
+    let event = events::k8s_watch(&id);
+    let what = match &namespace {
+        Some(ns) => format!("{kind} ({ns})"),
+        None => kind.clone(),
+    };
     let ctx_key = (ctx.file.clone(), ctx.context.clone());
     let app_handle = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -1278,6 +1387,7 @@ pub async fn k8s_watch_start(
                         let msg = e.to_string();
                         let denied = ["401", "403", "Unauthorized", "Forbidden", "forbidden"].iter().any(|k| msg.contains(k));
                         if (!listed || denied) && !errored {
+                            log::warn!("k8s watch {what}: {msg}");
                             let _ = app_handle.emit(&event, json!({ "type": "error", "message": msg, "retrying": !denied }));
                         }
                         if !listed {
@@ -1692,6 +1802,23 @@ contexts:
         assert_eq!(prod.label, "config");
     }
 
+    /// Opening the section used to re-read and re-parse every kubeconfig on each refresh; an
+    /// unchanged file must come from the cache, an edited one must be read again.
+    #[test]
+    fn an_unchanged_kubeconfig_is_parsed_once() {
+        let t = Tmp::new("yaml-cache");
+        assert_eq!(contexts_of(vec![(t.0.clone(), "opsdeck")]).len(), 3);
+        assert_eq!(parses(&t.0), 1, "the first read parses the file once");
+        assert_eq!(contexts_of(vec![(t.0.clone(), "opsdeck")]).len(), 3);
+        assert_eq!(parses(&t.0), 1, "a refresh without changes must not parse it again");
+
+        fs::write(&t.0, "apiVersion: v1\nkind: Config\ncontexts:\n- name: only\n  context: { cluster: c, user: u }\nclusters: []\n").unwrap();
+        let list = contexts_of(vec![(t.0.clone(), "opsdeck")]);
+        assert_eq!(list.len(), 1, "an edited kubeconfig is read again");
+        assert_eq!(list[0].context, "only");
+        assert_eq!(parses(&t.0), 2);
+    }
+
     #[test]
     fn one_context_extracted_with_absolute_paths() {
         let t = Tmp::new("single");
@@ -1776,6 +1903,17 @@ contexts:
         // opening one Secret reads it in full: the YAML path uses clean(), not clean_list()
         let one = clean(json!({ "data": { "tls.key": "c2VjcmV0" } }));
         assert_eq!(one["data"]["tls.key"], "c2VjcmV0");
+    }
+
+    #[test]
+    fn external_secret_sync_is_narrowly_scoped() {
+        assert!(is_external_secret_resource("crd:external-secrets.io/v1/externalsecrets/ExternalSecret/true"));
+        assert!(!is_external_secret_resource("crd:external-secrets.io/v1/clusterexternalsecrets/ClusterExternalSecret/false"));
+        assert!(!is_external_secret_resource("crd:example.com/v1/externalsecrets/ExternalSecret/true"));
+        assert!(!is_external_secret_resource("secrets"));
+        let patch = external_secret_force_sync_patch(1_765_000_000_123);
+        assert_eq!(patch["metadata"]["annotations"]["force-sync"], "1765000000123");
+        assert_eq!(patch["metadata"].as_object().unwrap().len(), 1);
     }
 
     #[test]

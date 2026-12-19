@@ -20,6 +20,8 @@ export type PipeView = {
     onRefresh?: () => void | Promise<void>;
     loadBranch?: (branch: string) => Promise<Pipeline | null>;
   }): void;
+  /** Stop timers and late branch reads after the IDE section is unmounted. */
+  dispose(): void;
 };
 
 const STATUS_LABEL: Record<Status, string> = { run: "запустится", manual: "вручную", skip: "не запустится", unknown: "неизвестно" };
@@ -99,6 +101,7 @@ export function mountPipeline(el: HTMLElement): PipeView {
   let otherLoading = false;
   let otherError = "";
   let otherSeq = 0;
+  let disposed = false;
   const otherCache = new Map<string, Pipeline | null>();
 
   const list = (s: string) => s.split(/[\n,]/).map((x) => x.trim()).filter(Boolean);
@@ -138,12 +141,12 @@ export function mountPipeline(el: HTMLElement): PipeView {
     draw();
     try {
       const p = await load(branch);
-      if (seq !== otherSeq) return;
+      if (seq !== otherSeq || disposed) return;
       otherCache.set(branch, p);
       other = p; otherLoading = false;
       otherError = p ? "" : `в ветке ${branch} нет CI-файлов`;
     } catch (e) {
-      if (seq !== otherSeq) return;
+      if (seq !== otherSeq || disposed) return;
       other = null; otherLoading = false;
       otherError = `ветка ${branch}: ${String(e)}`;
     }
@@ -197,7 +200,7 @@ export function mountPipeline(el: HTMLElement): PipeView {
   const cardOf = (name: string) => [...graph.querySelectorAll<HTMLElement>(".pipe-job")].find((c) => c.dataset.job === name) ?? null;
 
   function draw() {
-    if (!pipeline || !opts) return;
+    if (disposed || !pipeline || !opts) return;
     const p = pipeline;
     const keep = { left: graph.scrollLeft, top: graph.scrollTop };
     tagIn.closest("label")!.hidden = eventSel.value !== "tag";
@@ -397,6 +400,12 @@ export function mountPipeline(el: HTMLElement): PipeView {
 
   return {
     el,
+    dispose() {
+      disposed = true;
+      clearTimeout(timer);
+      clearTimeout(otherTimer);
+      otherSeq++;
+    },
     show(p, o) {
       pipeline = p;
       opts = o;

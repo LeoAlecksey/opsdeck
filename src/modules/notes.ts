@@ -2,16 +2,18 @@ import { eolOf, toLf, withEol, type Eol } from "./eol";
 import { t as i18nT } from "../i18n";
 import { helpBtn } from "./help-btn";
 import { icon } from "./icons";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./ipc";
 import { marked } from "marked";
 import DOMPurify from "dompurify";
 import { listen } from "@tauri-apps/api/event";
+import { IDE_OPEN_FILE } from "./events";
 import { ask, attachZoom, copyText, esc, popupMenu, toast } from "./ui";
 import { registerProvider } from "./palette";
 import { fileIcon, folderIcon } from "./fileicons";
 import { setFrontTags, tagsOf, taskDialog, ymd } from "./taskkit";
 import { AI_PROVIDERS, aiAgent, DEFAULT_AGENT, fileRef } from "./ai-agents";
 import { cleanPath } from "./paths";
+import { newLife } from "./life";
 
 type VaultEntry = { name: string; path: string; exists: boolean; obsidian: boolean; found: boolean };
 type TagInfo = { tag: string; notes: string[] };
@@ -20,6 +22,23 @@ type Note = { path: string; mtime: number };
 type Vault = { root: string; name: string; notes: Note[]; folders?: string[] };
 type Hit = { path: string; line: number; text: string };
 
+/** Состояние раздела между выключением и повторным включением: черновик остаётся в памяти, не в localStorage. */
+type NotesKept = {
+  vault: Vault | null;
+  current: string | null;
+  saved: string;
+  draft: string;
+  eol: Eol;
+  mode: "edit" | "view";
+  openDirs: string[];
+  tagFilter: string;
+  lastFolder: string;
+  lastRoot: string;
+  allTags: TagInfo[];
+  query: string;
+};
+let keptNotes: NotesKept | null = null;
+
 /** [[Note]] / [[Note|alias]] → links handled by the click handler below. */
 function wikilinks(md: string): string {
   return md.replace(/\[\[([^\]|#]+)(#[^\]|]*)?(\|([^\]]+))?\]\]/g, (_m, target: string, _h, _a, alias?: string) =>
@@ -27,6 +46,10 @@ function wikilinks(md: string): string {
 }
 
 export function mountNotes(root: HTMLElement) {
+  const restored = keptNotes;
+  keptNotes = null;
+  let gone = false;
+  const life = newLife();
   root.classList.add("notes");
   root.innerHTML = `
     <aside class="notes-side">
@@ -63,20 +86,20 @@ export function mountNotes(root: HTMLElement) {
   const listEl = $(".notes-list"), q = $<HTMLInputElement>(".notes-q"), editor = $<HTMLTextAreaElement>(".note-editor");
   const view = $(".note-view"), dirtyEl = $(".dirty"), saveBtn = $<HTMLButtonElement>("[data-a=save]");
   // Ctrl+= / Ctrl+− / Ctrl+0 и Ctrl+колесо — масштаб текста заметки, как шрифт в терминале
-  attachZoom(editor.parentElement!, "opsdeck.notes.zoom", (k) => { editor.style.fontSize = `${13.5 * k}px`; view.style.zoom = String(k); }, root);
-  let vault: Vault | null = null;
-  let current: string | null = null;
-  let saved = "";
-  let eol: Eol = "\n"; // the open note's line endings, kept on save
-  let mode: "edit" | "view" = (localStorage.getItem("opsdeck.notes.mode") as "edit" | "view") ?? "view";
+  const detachZoom = attachZoom(editor.parentElement!, "opsdeck.notes.zoom", (k) => { editor.style.fontSize = `${13.5 * k}px`; view.style.zoom = String(k); }, root);
+  let vault: Vault | null = restored?.vault ?? null;
+  let current: string | null = restored?.current ?? null;
+  let saved = restored?.saved ?? "";
+  let eol: Eol = restored?.eol ?? "\n"; // the open note's line endings, kept on save
+  let mode: "edit" | "view" = restored?.mode ?? (localStorage.getItem("opsdeck.notes.mode") as "edit" | "view") ?? "view";
 
   const dirty = () => current !== null && editor.value !== saved;
   // unsaved changes: ● next to the name and a turquoise frame around the note, gone after saving
   const markDirty = () => { const d = dirty(); dirtyEl.hidden = !d; saveBtn.disabled = !d; root.classList.toggle("note-dirty", d); };
 
-  let allTags: TagInfo[] = [];
-  let tagFilter = "";
-  let lastRoot = "";
+  let allTags: TagInfo[] = restored?.allTags ?? [];
+  let tagFilter = restored?.tagFilter ?? "";
+  let lastRoot = restored?.lastRoot ?? "";
   const ph = $(".notes-placeholder");
 
   function resetView() {
@@ -113,12 +136,15 @@ export function mountNotes(root: HTMLElement) {
 
   async function loadVault() {
     try {
-      vault = await invoke<Vault>("notes_list");
+      const listed = await invoke<Vault>("notes_list");
+      if (gone) return;
+      vault = listed;
       const rootChanged = lastRoot !== "" && lastRoot !== vault.root;
       lastRoot = vault.root;
       $(".vault-name").textContent = vault.name;
       $(".vault-btn").title = `${vault.root}\n${i18nT("Хранилища: переключить, создать новое, открыть папку")}`;
       allTags = await invoke<TagInfo[]>("notes_tags").catch(() => []);
+      if (gone) return;
       if (rootChanged) {
         current = null;
         saved = editor.value = "";
@@ -141,6 +167,7 @@ export function mountNotes(root: HTMLElement) {
       }
       drawList();
     } catch (e) {
+      if (gone) return;
       vault = null;
       lastRoot = "";
       $(".vault-name").textContent = i18nT("Хранилище недоступно");
@@ -201,7 +228,7 @@ export function mountNotes(root: HTMLElement) {
     return root;
   }
 
-  const openDirs = new Set<string>(JSON.parse(localStorage.getItem("opsdeck.notes.open") ?? "[]") as string[]);
+  const openDirs = new Set<string>(restored?.openDirs ?? JSON.parse(localStorage.getItem("opsdeck.notes.open") ?? "[]") as string[]);
   const saveOpen = () => localStorage.setItem("opsdeck.notes.open", JSON.stringify([...openDirs]));
   const title = (p: string) => p.split("/").pop()!.replace(/\.md$/, "");
   const noteBtn = (n: Note, depth: number, label = title(n.path)) =>
@@ -262,7 +289,7 @@ export function mountNotes(root: HTMLElement) {
     return f;
   }
 
-  let lastFolder = "";
+  let lastFolder = restored?.lastFolder ?? "";
   listEl.addEventListener("click", (e) => {
     const add = (e.target as HTMLElement).closest<HTMLElement>(".tree-add");
     if (add) { e.stopPropagation(); newNote(add.dataset.add!); return; }
@@ -297,6 +324,7 @@ export function mountNotes(root: HTMLElement) {
 
   async function search() {
     const hits = await invoke<Hit[]>("note_search", { query: q.value }).catch(() => [] as Hit[]);
+    if (gone) return;
     listEl.innerHTML = hits.length ? hits.map((h) => `
       <button class="note-item hit" data-p="${esc(h.path)}">
         <span>${esc(h.path.replace(/\.md$/, ""))}${h.line ? `<span class="muted">:${h.line}</span>` : ""}</span>
@@ -307,6 +335,7 @@ export function mountNotes(root: HTMLElement) {
     if (dirty() && (await ask("Несохранённые изменения", `Изменения в «${current}» будут потеряны. Продолжить?`, { ok: "Не сохранять", danger: true })) === null) return;
     try {
       const text = await invoke<string>("note_read", { path });
+      if (gone) return;
       ph.hidden = true;
       current = path;
       eol = eolOf(text);
@@ -446,6 +475,7 @@ export function mountNotes(root: HTMLElement) {
     if (!current || !dirty()) return;
     try {
       await invoke("note_write", { path: current, content: withEol(editor.value, eol) });
+      if (gone) return;
       saved = editor.value;
       markDirty();
       toast("Сохранено");
@@ -496,10 +526,11 @@ export function mountNotes(root: HTMLElement) {
     return { line, character: offset - (before.lastIndexOf("\n") + 1) };
   };
   let selTimer = 0;
-  document.addEventListener("selectionchange", () => {
+  life.on(document, "selectionchange", () => {
     if (document.activeElement !== editor || !current) return;
     clearTimeout(selTimer);
     selTimer = window.setTimeout(() => {
+      if (gone) return;
       const { selectionStart: a, selectionEnd: b, value } = editor;
       const fp = fullPath(current!);
       invoke("ide_selection", {
@@ -518,7 +549,7 @@ export function mountNotes(root: HTMLElement) {
     mentionBtn.title = `${i18nT("Вставить ссылку на заметку (или выделенные строки) в запрос")} ${agent}`;
   };
   syncMention();
-  window.addEventListener("ai-agent", syncMention);
+  life.on(window, "ai-agent", syncMention);
   mentionBtn.onclick = () => {
     if (!current) return;
     const { selectionStart: a, selectionEnd: b, value } = editor;
@@ -538,7 +569,8 @@ export function mountNotes(root: HTMLElement) {
       .then(() => toast("Ссылка на заметку вставлена в запрос Claude"), toPanel);
   };
   // Claude asked OpsDeck to open a file (openFile tool)
-  listen<string>("ide-open-file", (e) => {
+  const ideListen = listen<string>(IDE_OPEN_FILE, (e) => {
+    if (gone) return;
     const root = vault?.root;
     if (root && e.payload.startsWith(root + "/") && e.payload.endsWith(".md")) {
       window.dispatchEvent(new CustomEvent("show-view", { detail: "notes" }));
@@ -547,7 +579,7 @@ export function mountNotes(root: HTMLElement) {
       toast(`Claude открыл ${e.payload} — OpsDeck показывает только заметки`, "err");
     }
   });
-  registerProvider(() => (vault?.notes ?? []).map((n) => ({
+  const unregister = registerProvider(() => (vault?.notes ?? []).map((n) => ({
     group: "Заметка", title: n.path.replace(/\.md$/, ""),
     run: () => { window.dispatchEvent(new CustomEvent("show-view", { detail: "notes" })); openNote(n.path); },
   })));
@@ -578,6 +610,7 @@ export function mountNotes(root: HTMLElement) {
   const parentOf = (p: string) => p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "";
   const baseOf = (p: string) => p.split("/").pop()!;
   let dragJustEnded = false;
+  let dragCleanup: (() => void) | null = null;
   listEl.addEventListener("click", (e) => { if (dragJustEnded) { e.stopPropagation(); e.preventDefault(); } }, true);
   listEl.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 || q.value.trim().length >= 2) return;
@@ -631,10 +664,14 @@ export function mountNotes(root: HTMLElement) {
       target = valid(dst) ? dst : null;
       mark(target);
     };
-    const up = async () => {
+    const endDrag = () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
       clearTimeout(hoverTimer);
+      dragCleanup = null;
+    };
+    const up = async () => {
+      endDrag();
       if (!ghost) return;
       ghost.remove();
       mark(null);
@@ -644,6 +681,7 @@ export function mountNotes(root: HTMLElement) {
       const dest = (target ? `${target}/` : "") + baseOf(src.path);
       try {
         await invoke("note_move", { from: src.path, to: dest });
+        if (gone) return;
         // keep the open note and the expanded folders pointing at the new place
         if (current === src.path) current = dest;
         else if (src.dir && current?.startsWith(src.path + "/")) current = dest + current.slice(src.path.length);
@@ -654,6 +692,11 @@ export function mountNotes(root: HTMLElement) {
         await loadVault();
         toast(`Перемещено в «${target || vault?.name || "/"}»`);
       } catch (err) { toast(String(err), "err"); }
+    };
+    dragCleanup = () => {
+      endDrag();
+      if (ghost) ghost.remove();
+      mark(null);
     };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
@@ -805,7 +848,7 @@ export function mountNotes(root: HTMLElement) {
   });
 
   // opened from the task list / reminders
-  window.addEventListener("open-note", (e) => {
+  life.on(window, "open-note", (e: Event) => {
     const { path, line } = (e as CustomEvent<{ path: string; line?: number }>).detail;
     openNote(path, line);
   });
@@ -815,8 +858,38 @@ export function mountNotes(root: HTMLElement) {
   let t = 0;
   q.oninput = () => { clearTimeout(t); t = window.setTimeout(drawList, 200); };
 
+  if (restored) {
+    editor.value = restored.draft;
+    q.value = restored.query;
+    if (current) {
+      ph.hidden = true;
+      $(".note-path").textContent = current.replace(/\.md$/, "");
+      $(".note-path").classList.remove("muted");
+      ["obsidian", "mention", "task"].forEach((a) => ($<HTMLButtonElement>(`[data-a=${a}]`).disabled = false));
+      drawNoteTags();
+    }
+    if (vault) drawList();
+  }
+  markDirty();
   setMode(mode);
-  window.addEventListener("view-shown", (e) => { if ((e as CustomEvent).detail === "notes") loadVault(); });
-  window.addEventListener("settings-changed", loadVault);
+  life.on(window, "view-shown", (e: Event) => { if ((e as CustomEvent).detail === "notes") loadVault(); });
+  life.on(window, "settings-changed", loadVault);
   loadVault();
+
+  return () => {
+    if (gone) return;
+    keptNotes = {
+      vault, current, saved, draft: editor.value, eol, mode,
+      openDirs: [...openDirs], tagFilter, lastFolder, lastRoot, allTags, query: q.value,
+    };
+    gone = true;
+    life.dispose();
+    clearTimeout(selTimer);
+    clearTimeout(tagTimer);
+    clearTimeout(t);
+    dragCleanup?.();
+    detachZoom();
+    unregister();
+    void ideListen.then((un) => un()).catch(() => {});
+  };
 }

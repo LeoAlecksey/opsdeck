@@ -1,14 +1,16 @@
 import { locale, t } from "../i18n";
 import { icon } from "./icons";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./ipc";
 import { ask, esc, toast } from "./ui";
 import { helpBtn } from "./help-btn";
 import { natCmp } from "./natsort";
 import { fmtSize, joinPath } from "./paths";
 
-/** Запись удалённой папки (sftp.rs) и локальной (fs_list): `modified` — как показал sftp,
- *  `modified_at` и `modified` (число) — секунды эпохи, по ним сортируем и показываем дату. */
-type Entry = { name: string; dir: boolean; link?: boolean; size: number; modified?: string | number; modified_at?: number; perms?: string; target?: string };
+/** Запись удалённой папки (sftp.rs): `modified` — строка как показал sftp, `modified_at` — то же время секундами эпохи. */
+type RemoteEntry = { name: string; dir: boolean; link: boolean; size: number; modified: string; modified_at: number; perms: string; target: string };
+/** Запись локальной папки (fs_list): `modified` — секунды эпохи, 0 — неизвестно. */
+type LocalEntry = { name: string; dir: boolean; link: boolean; size: number; modified: number };
+type Entry = LocalEntry | RemoteEntry;
 type Sort = { col: "name" | "size" | "date"; dir: 1 | -1 };
 type Listing = { path: string; entries: Entry[] };
 type SshHost = { id: string; name: string; group: string; host: string; user: string };
@@ -90,7 +92,7 @@ export function mountSftp(root: HTMLElement) {
     s.status.textContent = "…";
     try {
       const l = isLocal(s)
-        ? { path: s.path || "~", entries: await invoke<Entry[]>("fs_list", { path: s.path || "~", hidden: true }) }
+        ? { path: s.path || "~", entries: await invoke<LocalEntry[]>("fs_list", { path: s.path || "~", hidden: true }) }
         : await invoke<Listing>("sftp_list", { target: s.target, path: s.path });
       s.path = l.path;
       s.entries = l.entries;
@@ -109,7 +111,7 @@ export function mountSftp(root: HTMLElement) {
   }
 
   /** Время записи: у хоста приходит строкой и числом, у своей машины — только числом. */
-  const when = (e: Entry) => (typeof e.modified_at === "number" && e.modified_at ? e.modified_at : typeof e.modified === "number" ? e.modified : 0);
+  const when = (e: Entry) => ("modified_at" in e && e.modified_at ? e.modified_at : typeof e.modified === "number" ? e.modified : 0);
   const dateFmt = new Intl.DateTimeFormat(locale(), { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
   const dateText = (e: Entry) => {
     const t = when(e);
@@ -127,7 +129,7 @@ export function mountSftp(root: HTMLElement) {
   function draw(s: Side) {
     const rows = sorted(s).map((e) => `
       <tr data-name="${esc(e.name)}" class="${s.sel.has(e.name) ? "sel" : ""}${e.dir ? " dir" : ""}">
-        <td class="fx2-n">${e.dir ? icon("folder", 14) : ""}${esc(e.name)}${e.link && e.target ? `<span class="muted"> → ${esc(e.target)}</span>` : ""}</td>
+        <td class="fx2-n">${e.dir ? icon("folder", 14) : ""}${esc(e.name)}${e.link && "target" in e && e.target ? `<span class="muted"> → ${esc(e.target)}</span>` : ""}</td>
         <td class="fx2-s mono">${e.dir ? "" : fmtSize(e.size)}</td>
         <td class="fx2-d muted">${esc(dateText(e))}</td>
       </tr>`).join("");
@@ -298,4 +300,5 @@ export function mountSftp(root: HTMLElement) {
   root.querySelector<HTMLElement>("[data-a=to-a]")!.onclick = () => copy(sides.b, sides.a);
 
   fillHosts().then(() => { load(sides.a); load(sides.b); });
+  return () => {}; // только DOM: слушатели на панели уходят вместе с ней
 }

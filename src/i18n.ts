@@ -4,7 +4,6 @@
  * locales/en.json — exact strings first, then patterns with {} placeholders ("Удалить «{}»?").
  * User content (terminals, editors, notes, query results…) is never touched.
  */
-import en from "../locales/en.json";
 import { buildPatterns, makeTr } from "./i18n-core";
 
 export type Lang = "ru" | "en";
@@ -39,10 +38,18 @@ export function setLang(l: Lang | "auto") {
 }
 
 const lang = currentLang();
-const dict = en as Record<string, string>;
+let translate: (s: string) => string = (s) => s;
 
-const pats = buildPatterns(dict);
-const translate = makeTr(dict, pats);
+/**
+ * The English dictionary is a separate chunk: a Russian user never downloads or parses its 232 KB,
+ * and the ~480 patterns are not compiled for a language that is not in use. boot() waits for this
+ * before importing the interface, so English starts translated instead of flickering to it.
+ */
+export async function loadI18n(): Promise<void> {
+  if (lang !== "en") return;
+  const en = (await import("./i18n-en")).default;
+  translate = makeTr(en, buildPatterns(en));
+}
 
 /** Translate one fragment (exact, then pattern); unknown text comes back unchanged. */
 export function tr(s: string): string {

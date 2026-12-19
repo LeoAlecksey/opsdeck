@@ -1,12 +1,13 @@
 import { helpBtn } from "./help-btn";
 import { icon } from "./icons";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./ipc";
 import { kpEntries, kpStatus, pickEntry } from "./keepass";
 import { pbTitles, pickEntry as pickPassbolt } from "./passbolt";
 import { pickEntry as pickGopass } from "./gopass";
 import { ask, copyText, esc, toast } from "./ui";
 import { registerProvider } from "./palette";
 import { targets } from "./monitor";
+import { newLife } from "./life";
 import { natCmp } from "./natsort";
 
 type Profile = {
@@ -38,6 +39,7 @@ const ls = {
 };
 
 export function mountDb(root: HTMLElement) {
+  const life = newLife();
   root.classList.add("dbv");
   root.innerHTML = `
     <aside class="db-side">
@@ -515,13 +517,20 @@ export function mountDb(root: HTMLElement) {
   });
 
   $("[data-a=add]").onclick = () => openDialog(null);
-  registerProvider(() => [
+  const unregister = registerProvider(() => [
     { group: "Базы данных", title: "Новое подключение к базе", run: () => { window.dispatchEvent(new CustomEvent("show-view", { detail: "db" })); openDialog(null); } },
     ...profiles.map((p) => ({
       group: "Базы данных", title: p.name, hint: `${ENGINES[p.engine]?.label} ${p.host}`,
       run: () => { window.dispatchEvent(new CustomEvent("show-view", { detail: "db" })); select(p); editor.focus(); },
     })),
   ]);
-  window.addEventListener("view-shown", (e) => { if ((e as CustomEvent).detail === "db") load(); });
+  life.on(window, "view-shown", (e) => { if ((e as CustomEvent).detail === "db") load(); });
   load();
+  return () => {
+    life.dispose();
+    // the draft is written on a 400 ms delay: keep the last keystrokes before the section goes away
+    clearTimeout(draftTimer);
+    saveDraft();
+    unregister();
+  };
 }

@@ -120,8 +120,15 @@ fn save_rows(app: &AppHandle) {
     let keys: Vec<Key> = st.dirty.lock().unwrap().drain().collect();
     for key in keys {
         let rows = st.rows.lock().unwrap().get(&key).cloned().unwrap_or_default();
-        if let Ok(f) = file_of(&key) {
-            let _ = std::fs::write(f, serde_json::to_vec(&rows).unwrap_or_default());
+        let f = match file_of(&key) {
+            Ok(f) => f,
+            Err(e) => {
+                log::warn!("k8s event history {}: {e}", key.1);
+                continue;
+            }
+        };
+        if let Err(e) = std::fs::write(&f, serde_json::to_vec(&rows).unwrap_or_default()) {
+            log::warn!("k8s event history {}: saving {}: {e}", key.1, f.display());
         }
     }
 }

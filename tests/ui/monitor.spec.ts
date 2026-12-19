@@ -40,6 +40,26 @@ test.describe("monitoring board", () => {
     expect(JSON.parse((await page.evaluate(() => localStorage.getItem("opsdeck.mon.hosts")))!)).toEqual(["id:h1", "id:h2", "alias:monitoring"]);
   });
 
+  test("a finished probe updates its own card instead of rebuilding the board", async ({ page }) => {
+    await pickHosts(page, ["bastion", "db-primary"]);
+    await expect(page.locator(".mon-card")).toHaveCount(2);
+    await page.evaluate(() => {
+      const stats = (cpu: number) => ({ host: "", cpu, cores: 4, load: [0.5, 0.5, 0.5], mem_used: 3e9, mem_total: 8e9,
+        swap_used: 0, swap_total: 0, disk_mount: "/", disk_used: 40e9, disk_total: 100e9, uptime: 90000 });
+      (window as any).__DEMO_OVERRIDES = { ...((window as any).__DEMO_OVERRIDES ?? {}), mon_probe: async (args: any) => {
+        if (args.target === "id:h1") await new Promise((r) => setTimeout(r, 600));
+        return stats(args.target === "id:h1" ? 99 : 1);
+      }};
+    });
+    await page.click(".mon [data-a=refresh]");
+    // «…» видно сразу, а не после ответа всех хостов
+    await expect(page.locator('.mon-card[data-k="id:h1"] .mon-busy')).toBeVisible();
+    // метка на секции: полная перерисовка её потеряет, обновление одной карточки — нет
+    await page.evaluate(() => { (document.querySelector('.mon-group[data-g="prod"]') as any).__keep = true; });
+    await expect(page.locator('.mon-card[data-k="id:h1"]')).toContainText("99%");
+    expect(await page.evaluate(() => !!(document.querySelector('.mon-group[data-g="prod"]') as any).__keep)).toBe(true);
+  });
+
   test("a host without a key login says what to do", async ({ page }) => {
     await pickHosts(page, ["build-runner"]);
     const card = page.locator('.mon-card[data-k="id:h6"]');

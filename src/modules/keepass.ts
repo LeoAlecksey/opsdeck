@@ -1,9 +1,11 @@
 import { helpBtn } from "./help-btn";
 import { icon } from "./icons";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./ipc";
 import { listen } from "@tauri-apps/api/event";
+import { KP_CHANGED, KP_LOCKED, KP_RELOAD_FAILED } from "./events";
 import { esc, overlay, toast } from "./ui";
 import { registerProvider } from "./palette";
+import { newLife } from "./life";
 
 export type KpStatus = { unlocked: boolean; path: string; keyfile: string; entries: number; lock_minutes: number; keep_open: boolean };
 export type KpEntry = {
@@ -98,6 +100,7 @@ registerProvider(async () => {
 });
 
 export function mountKeepass(root: HTMLElement) {
+  const life = newLife();
   root.innerHTML = `<div class="page kp"><div class="kp-body"></div></div>`;
   const body = root.querySelector<HTMLElement>(".kp-body")!;
   let selected: KpEntry | null = null;
@@ -225,12 +228,18 @@ export function mountKeepass(root: HTMLElement) {
     if (e.has_notes) d.querySelector(".kp-notes")!.textContent = await invoke<string>("kp_notes", { id: e.id }).catch((x) => String(x));
   }
 
-  listen("kp-locked", () => { selected = null; render(); });
-  listen("kp-changed", () => {
-    toast("База KeePass изменилась — список обновлён");
-    if (refresh) refresh(); else render();
-  });
-  listen<string>("kp-reload-failed", (e) => toast(e.payload, "err"));
-  window.addEventListener("view-shown", (e) => { if ((e as CustomEvent).detail === "vault") render(); });
+  const unlisten = [
+    listen(KP_LOCKED, () => { selected = null; render(); }),
+    listen(KP_CHANGED, () => {
+      toast("База KeePass изменилась — список обновлён");
+      if (refresh) refresh(); else render();
+    }),
+    listen<string>(KP_RELOAD_FAILED, (e) => toast(e.payload, "err")),
+  ];
+  life.on(window, "view-shown", (e) => { if ((e as CustomEvent).detail === "vault") render(); });
   render();
+  return () => {
+    life.dispose();
+    for (const p of unlisten) void p.then((un) => un()).catch(() => {});
+  };
 }

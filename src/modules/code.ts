@@ -4,9 +4,10 @@ import { eolOf, toLf, withEol, type Eol } from "./eol";
 import { locale, t } from "../i18n";
 import { helpBtn } from "./help-btn";
 import { icon } from "./icons";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./ipc";
 import { ask, attachZoom, copyText, esc, popupMenu, toast } from "./ui";
 import { registerProvider } from "./palette";
+import { newLife } from "./life";
 import { terminalApi } from "./terminal";
 import { hcl, hclBalance } from "./hcl";
 import { PtyTerminal } from "./pty";
@@ -69,6 +70,18 @@ type Tab = {
   preview?: boolean;
   group: number;
 };
+
+/** Снимок открытых вкладок и проекта: при выключении раздела текст и правки остаются в памяти. */
+type TabKept = {
+  id: string; title: string; path: string | null; text: string; saved: string;
+  eol: Eol; mtime: number; readonly: boolean; preview?: boolean;
+  selection?: { anchor: number; head: number };
+};
+type CodeKept = {
+  project: string; git: Git; open: string[]; expanded: string[]; selected: string[];
+  selAnchor: string | null; tabs: TabKept[]; active: string | null; tfTool: string | null;
+};
+let keptCode: CodeKept | null = null;
 
 const ls = {
   get: (k: string) => { try { return localStorage.getItem(k); } catch { return null; } },
@@ -314,6 +327,10 @@ class FindPanel {
 }
 
 export function mountCode(root: HTMLElement) {
+  const restored = keptCode;
+  keptCode = null;
+  let gone = false;
+  const life = newLife();
   root.classList.add("code-view");
   root.innerHTML = `
     <aside class="code-side">
@@ -396,16 +413,16 @@ export function mountCode(root: HTMLElement) {
   const treeEl = $(".code-tree"), tabsEl = $(".code-tabs"), host = $(".code-editor"), empty = $(".code-empty"), pipeEl = $(".code-pipe");
   const gitPanel = $(".code-git"), recentSel = $<HTMLSelectElement>(".code-recent"), projectsEl = $(".code-projects");
 
-  let project = ls.get("opsdeck.code.root") ?? "";
-  let git: Git = { root: "", branch: "", files: {} };
-  const expanded = new Set<string>(JSON.parse(ls.get("opsdeck.code.expanded") ?? "[]") as string[]);
+  let project = restored ? restored.project : ls.get("opsdeck.code.root") ?? "";
+  let git: Git = restored?.git ?? { root: "", branch: "", files: {} };
+  const expanded = new Set<string>(restored?.expanded ?? JSON.parse(ls.get("opsdeck.code.expanded") ?? "[]") as string[]);
   /** Файлы, выделенные в дереве для удаления: Del спрашивает один раз про все. */
-  const selected = new Set<string>();
-  let selAnchor: string | null = null;
+  const selected = new Set<string>(restored?.selected ?? []);
+  let selAnchor: string | null = restored?.selAnchor ?? null;
   const listing = new Map<string, Entry[] | string>();
   const tabs: Tab[] = [];
   let active: Tab | null = null;
-  let tfTool: string | null = null; // null = not checked yet, "" = not installed
+  let tfTool: string | null = restored?.tfTool ?? null; // null = not checked yet, "" = not installed
   let tfErrors: { line: number; message: string }[] = [];
 
   // ----- editor -----
@@ -423,7 +440,7 @@ export function mountCode(root: HTMLElement) {
   let view = new EditorView({ parent: primary, state: EditorState.create({ extensions: EditorState.readOnly.of(true) }) });
   view.dom.style.height = "100%";
   const groups: { view: EditorView; host: HTMLElement; tab: Tab | null }[] = [{ view, host: primary, tab: null }];
-  window.addEventListener("appearance-changed", () => {
+  life.on(window, "appearance-changed", () => {
     for (const tab of tabs) {
       const shown = groups.find(g => g.tab === tab);
       const effects = appearanceC.reconfigure(editorAppearance());
@@ -493,7 +510,7 @@ export function mountCode(root: HTMLElement) {
   }
   $("[data-a=split-editor]").onclick = splitEditor;
   // Ctrl+= / Ctrl+− / Ctrl+0 и Ctrl+колесо — размер шрифта в редакторе, как в терминале
-  attachZoom(host, "opsdeck.code.zoom", (k) => { host.style.setProperty("--code-font", `${13 * k}px`); view.requestMeasure(); }, root);
+  const detachZoom = attachZoom(host, "opsdeck.code.zoom", (k) => { host.style.setProperty("--code-font", `${13 * k}px`); view.requestMeasure(); }, root);
 
   const tfLinter = linter(async (v) => {
     if (!isTf(groups.find((g) => g.view === v)?.tab?.path ?? null)) return [];
@@ -639,6 +656,7 @@ export function mountCode(root: HTMLElement) {
 
   // ----- tabs -----
   function activate(t: Tab | null, focusEditor = true) {
+    if (gone) return;
     if (active) active.state = view.state;
     if (t && t.group !== currentGroup) focusGroup(t.group);
     active = t;
@@ -653,7 +671,7 @@ export function mountCode(root: HTMLElement) {
     if (t) {
       view.setState(t.state);
       t.btn.scrollIntoView({ block: "nearest", inline: "nearest" });
-      if (focusEditor) requestAnimationFrame(() => view.focus());
+      if (focusEditor) requestAnimationFrame(() => { if (!gone) view.focus(); });
       if (t.path) revealInTree(t.path);
     }
     tfErrors = [];
@@ -665,7 +683,8 @@ export function mountCode(root: HTMLElement) {
     saveProjectState();
   }
 
-  function addTab(id: string, title: string, path: string | null, text: string, mtime: number, readonly: boolean, langOverride?: Extension): Tab {
+  function addTab(id: string, title: string, path: string | null, text: string, mtime: number, readonly: boolean, langOverride?: Extension,
+    keep?: { saved?: string; eol?: Eol; preview?: boolean; selection?: { anchor: number; head: number } }): Tab {
     const btn = document.createElement("div");
     btn.className = "tab code-tab";
     btn.innerHTML = `<span class="ct-ico">${path ? fileIcon(path) : ""}</span><span class="label"></span><span class="dot">●</span><span class="x" title="Закрыть">×</span>`;
@@ -673,7 +692,14 @@ export function mountCode(root: HTMLElement) {
     btn.title = path ?? title;
     tabsEl.appendChild(btn);
     const lang = langOverride ?? (path ? languageFor(path).ext : []);
-    const t: Tab = { group: currentGroup, id, title, path, saved: toLf(text), eol: eolOf(text), mtime, readonly, btn, state: EditorState.create({ doc: toLf(text), extensions: extensionsFor({ path, readonly, lang }) }) };
+    const doc = toLf(text);
+    const sel = keep?.selection;
+    const selection = sel && sel.anchor <= doc.length && sel.head <= doc.length ? { anchor: sel.anchor, head: sel.head } : undefined;
+    const t: Tab = {
+      group: currentGroup, id, title, path, saved: keep?.saved ?? doc, eol: keep?.eol ?? eolOf(text),
+      mtime, readonly, btn, state: EditorState.create({ doc, selection, extensions: extensionsFor({ path, readonly, lang }) }),
+    };
+    if (keep?.preview) { t.preview = true; btn.classList.add("preview"); }
     btn.onclick = () => activate(t);
     btn.ondblclick = () => pinTab(t);
     btn.onauxclick = (e) => { if (e.button === 1) closeTab(t); };
@@ -686,6 +712,7 @@ export function mountCode(root: HTMLElement) {
     ++openRequest;
     if (t === active) t.state = view.state;
     if (isDirty(t) && (await ask("Несохранённые изменения", `Изменения в «${t.title}» будут потеряны. Закрыть?`, { ok: "Закрыть без сохранения", danger: true })) === null) return;
+    if (gone) return;
     const i = tabs.indexOf(t);
     if (i < 0) return;
     tabs.splice(i, 1);
@@ -714,7 +741,7 @@ export function mountCode(root: HTMLElement) {
     if (!t) {
       try {
         const r = await invoke<{ text: string; mtime: number }>("code_read", { path });
-        if (request !== openRequest || targetGroup !== currentGroup) return;
+        if (gone || request !== openRequest || targetGroup !== currentGroup) return;
         const preview = tabs.find((x) => x.preview && x.group === currentGroup && !isDirty(x));
         t = addTab(path, base(path), path, r.text, r.mtime, false);
         t.preview = !pinned;
@@ -781,6 +808,7 @@ export function mountCode(root: HTMLElement) {
     pinTab(t);
     try {
       t.mtime = await invoke<number>("code_write", { path: t.path, text: withEol(text, t.eol), expectMtime: t.mtime || null, force });
+      if (gone) return;
       t.saved = text;
       markDirty(t);
       toast(`Сохранено: ${t.title}`);
@@ -861,11 +889,13 @@ export function mountCode(root: HTMLElement) {
     $(".code-proj").textContent = base(project);
     $(".code-proj").title = project;
     await Promise.all([readDir(project), ...[...expanded].filter((d) => d.startsWith(project)).map(readDir)]);
+    if (gone) return;
     // the pipeline button appears only in a project that has CI files
     const top = listing.get(project);
     const hasCi = Array.isArray(top) && top.some((e) => e.name === ".gitlab-ci.yml" || (e.dir && e.name === ".github"));
     $("[data-a=pipeline]").hidden = !hasCi;
     await refreshGit(false);
+    if (gone) return;
     drawTree();
   }
 
@@ -933,7 +963,7 @@ export function mountCode(root: HTMLElement) {
 
   /** Open projects (#79): switching keeps each one's files, tree and chosen file. */
   type ProjectState = { tabs: string[]; active: string; expanded: string[] };
-  let open: string[] = (() => { try { return JSON.parse(ls.get("opsdeck.code.projects") ?? "[]") as string[]; } catch { return []; } })();
+  let open: string[] = restored?.open ?? (() => { try { return JSON.parse(ls.get("opsdeck.code.projects") ?? "[]") as string[]; } catch { return []; } })();
   const stateKey = (p: string) => `opsdeck.code.state:${p}`;
   /** While switching, the tabs of the old project are closed and the new ones are not open yet: saving then
    *  would wipe what we are about to restore. */
@@ -947,7 +977,7 @@ export function mountCode(root: HTMLElement) {
     try { return JSON.parse(ls.get(stateKey(p)) ?? "") as ProjectState; } catch { return { tabs: [], active: "", expanded: [] }; }
   };
 
-  window.addEventListener("opsdeck-shortcut", (event) => {
+  life.on(window, "opsdeck-shortcut", (event: Event) => {
     if (root.hidden || switching || open.length < 2) return;
     const id = (event as CustomEvent<string>).detail;
     const step = id === "code.next-project" ? 1 : id === "code.prev-project" ? -1 : 0;
@@ -973,6 +1003,7 @@ export function mountCode(root: HTMLElement) {
       if (active) active.state = view.state;
       const unsaved = tabs.filter(isDirty).length;
       if (unsaved && (await ask("Несохранённые изменения", `Несохранённых файлов в проекте: ${unsaved}. Изменения будут потеряны. Закрыть проект?`, { ok: "Закрыть без сохранения", danger: true })) === null) return;
+      if (gone) return;
     }
     open = open.filter((x) => x !== p);
     ls.set("opsdeck.code.projects", JSON.stringify(open));
@@ -1003,6 +1034,7 @@ export function mountCode(root: HTMLElement) {
     // вкладки уходящего проекта закрываются, а запоминаются только пути: несохранённое пропало бы молча
     const unsaved = project ? tabs.filter(isDirty).length : 0;
     if (unsaved && (await ask("Несохранённые изменения", `Несохранённых файлов в проекте: ${unsaved}. Изменения будут потеряны. Перейти в другой проект?`, { ok: "Перейти без сохранения", danger: true })) === null) return;
+    if (gone) return;
     // remember where we were, then come back to the other project exactly as it was
     saveProjectState();
     switching = true;
@@ -1031,6 +1063,7 @@ export function mountCode(root: HTMLElement) {
     // reopen that project's files
     for (const p of st.tabs) {
       const r = await invoke<{ text: string; mtime: number }>("code_read", { path: p }).catch(() => null);
+      if (gone) return;
       if (r) addTab(p, base(p), p, r.text, r.mtime, false);
     }
     switching = false;
@@ -1279,10 +1312,11 @@ export function mountCode(root: HTMLElement) {
   $("[data-a=find]").onclick = () => { toggleFind(); if (!findBox.hidden) runFind(); };
   $("[data-a=find-close]").onclick = () => toggleFind(false);
   // Project search uses the same shortcut inside and outside the editor.
-  window.addEventListener("keydown", (e) => {
-    if (root.hidden || !(e.ctrlKey || e.metaKey) || !e.shiftKey || e.altKey || e.code !== "KeyF") return;
-    if (e.defaultPrevented) return;
-    e.preventDefault();
+  life.on(window, "keydown", (e: Event) => {
+    const ke = e as KeyboardEvent;
+    if (root.hidden || !(ke.ctrlKey || ke.metaKey) || !ke.shiftKey || ke.altKey || ke.code !== "KeyF") return;
+    if (ke.defaultPrevented) return;
+    ke.preventDefault();
     toggleFind(true);
   });
 
@@ -1723,7 +1757,7 @@ export function mountCode(root: HTMLElement) {
     consoles.forEach((s, i) => { s.host.hidden = i !== index; });
     $<HTMLSelectElement>(".cc-select").value = String(index);
     $(".cc-cwd").textContent = session.cwd + (session.dead ? " — shell завершён, ↻ — запустить снова" : "");
-    requestAnimationFrame(() => { con?.resize(); con?.term.focus(); });
+    requestAnimationFrame(() => { if (!gone) { con?.resize(); con?.term.focus(); } });
   }
   function startConsole() {
     const hostEl = document.createElement("div");
@@ -1771,15 +1805,15 @@ export function mountCode(root: HTMLElement) {
     ls.set("opsdeck.code.console", vis ? "1" : "0");
     if (vis) {
       if (!con) startConsole();
-      requestAnimationFrame(() => { view.requestMeasure(); con?.resize(); con?.term.focus(); });
+      requestAnimationFrame(() => { if (!gone) { view.requestMeasure(); con?.resize(); con?.term.focus(); } });
     } else {
-      requestAnimationFrame(() => { view.requestMeasure(); view.focus(); });
+      requestAnimationFrame(() => { if (!gone) { view.requestMeasure(); view.focus(); } });
     }
   }
   root.querySelectorAll<HTMLElement>("[data-a=console]").forEach((b) => (b.onclick = () => toggleConsole()));
   $("[data-a=cc-restart]").onclick = () => { startConsole(); con!.term.focus(); };
   $("[data-a=cc-tab]").onclick = () => window.dispatchEvent(new CustomEvent("open-terminal", { detail: { cwd: project || undefined } }));
-  window.addEventListener("keydown", (e) => {
+  life.on<KeyboardEvent>(window, "keydown", (e) => {
     if (root.hidden || document.querySelector("dialog[open], .palette-backdrop") || !(e.ctrlKey || e.metaKey)) return;
     const target = e.target as HTMLElement;
     if (target.closest(".code-console")) return;
@@ -1810,19 +1844,19 @@ export function mountCode(root: HTMLElement) {
       groups.forEach((g) => g.view.requestMeasure());
     } else handled = false;
     if (handled) { e.preventDefault(); e.stopPropagation(); }
-  }, true);
+  }, { capture: true });
   // Ctrl+W closes the open file, not the application window (#79)
-  window.addEventListener("keydown", (e) => {
+  life.on<KeyboardEvent>(window, "keydown", (e) => {
     if (root.hidden || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.code !== "KeyW") return;
     if ((e.target as HTMLElement).closest(".code-console, dialog")) return;
     e.preventDefault();
     if (!pipeEl.hidden) closePipeline();
     else if (active) closeTab(active);
-  }, true);
+  }, { capture: true });
 
   // Ctrl+F / Ctrl+H with the focus outside the editor (the tree, an empty tab bar): search in the open file.
   // Ctrl+S saves there too: the click on a file keeps the focus in the tree on purpose (Del deletes it).
-  window.addEventListener("keydown", (e) => {
+  life.on<KeyboardEvent>(window, "keydown", (e) => {
     if (root.hidden || !active || !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
     if (e.code !== "KeyF" && e.code !== "KeyH" && e.code !== "KeyS") return;
     const t = e.target as HTMLElement;
@@ -1832,11 +1866,11 @@ export function mountCode(root: HTMLElement) {
     else openFind(view, e.code === "KeyH");
   });
   // Ctrl+` (the key left of 1 on any layout) toggles the console while the IDE is shown
-  window.addEventListener("keydown", (e) => {
+  life.on<KeyboardEvent>(window, "keydown", (e) => {
     if (root.hidden || !e.ctrlKey || e.code !== "Backquote") return;
     e.preventDefault();
     if (e.shiftKey) addConsole(); else toggleConsole();
-  }, true);
+  }, { capture: true });
 
   const toggleGit = (show?: boolean) => {
     gitPanel.hidden = !(show ?? gitPanel.hidden);
@@ -1849,34 +1883,36 @@ export function mountCode(root: HTMLElement) {
   $("[data-a=git-refresh]").onclick = () => refreshGit().then(drawGit);
 
   // ----- wiring -----
-  window.addEventListener("open-in-code", (e) => {
-    const { path, line } = (e as CustomEvent<{ path: string; line?: number }>).detail;
+  life.on<CustomEvent<{ path: string; line?: number }>>(window, "open-in-code", (e) => {
+    if (gone) return;
+    const { path, line } = e.detail;
     window.dispatchEvent(new CustomEvent("show-view", { detail: "code" }));
     // a folder becomes the project; a file outside the project opens anyway
-    invoke<Entry[]>("fs_list", { path, hidden: false }).then(() => setProject(path), () => openFile(path, line));
+    invoke<Entry[]>("fs_list", { path, hidden: false }).then(() => { if (!gone) setProject(path); }, () => { if (!gone) openFile(path, line); });
   });
-  window.addEventListener("view-shown", (e) => {
-    if ((e as CustomEvent).detail !== "code") return;
-    requestAnimationFrame(() => { view.requestMeasure(); con?.resize(); });
+  life.on<CustomEvent<string>>(window, "view-shown", (e) => {
+    if (e.detail !== "code" || gone) return;
+    requestAnimationFrame(() => { if (!gone) { view.requestMeasure(); con?.resize(); } });
     // the console was open last time: bring it back on the first visit
     if (!con && consoleEl.hidden && ls.get("opsdeck.code.console") === "1") toggleConsole(true);
     refreshGit();
   });
   // a branch switched or a commit made in a terminal: notice it without the ⟳ button
   let gitStamp = "";
-  setInterval(async () => {
-    if (root.hidden || document.hidden || !git.root) return;
+  const gitPoll = setInterval(async () => {
+    if (gone || root.hidden || document.hidden || !git.root) return;
     const stamp = await invoke<string>("code_git_stamp", { root: git.root }).catch(() => "");
-    if (!stamp || stamp === gitStamp) return;
+    if (gone || !stamp || stamp === gitStamp) return;
     const first = !gitStamp;
     gitStamp = stamp;
     if (first) return;
     await refreshGit(false);
+    if (gone) return;
     if (!gitPanel.hidden) drawGit();
     if (!$(".cg-branches").hidden) drawBranches();
   }, 2000);
-  window.addEventListener("beforeunload", (e) => { if (tabs.some(isDirty)) e.preventDefault(); });
-  registerProvider(() => [
+  life.on<BeforeUnloadEvent>(window, "beforeunload", (e) => { if (tabs.some(isDirty)) e.preventDefault(); });
+  const unregister = registerProvider(() => [
     ...open.map((p) => ({ group: "IDE", title: `${t("Перейти в проект")}: ${base(p)}`, hint: p, run: () => {
       window.dispatchEvent(new CustomEvent("show-view", { detail: "code" }));
       if (!switching) return setProject(p);
@@ -1894,15 +1930,60 @@ export function mountCode(root: HTMLElement) {
   fillRecent();
   if (project && !open.includes(project)) { open.push(project); ls.set("opsdeck.code.projects", JSON.stringify(open)); }
   drawProjects();
-  activate(null);
-  if (ls.get("opsdeck.code.git") === "1") toggleGit(true);
-
-  loadTree().then(async () => {
-    // reopen the files that were open last time
-    for (const p of prevTabs) {
-      const r = await invoke<{ text: string; mtime: number }>("code_read", { path: p }).catch(() => null);
-      if (r) addTab(p, base(p), p, r.text, r.mtime, false);
+  if (restored) {
+    for (const k of restored.tabs) {
+      const isDiff = k.readonly && !k.path && (k.id.startsWith("git:") || k.id.startsWith("diff:"));
+      const t = addTab(k.id, k.title, k.path, k.text, k.mtime, k.readonly, isDiff ? StreamLanguage.define(diff) : undefined, {
+        saved: k.saved, eol: k.eol, preview: k.preview, selection: k.selection,
+      });
+      markDirty(t);
     }
-    activate(tabs.find((t) => t.path === prevActive) ?? tabs[0] ?? null);
-  });
+    activate(tabs.find((t) => t.id === restored.active) ?? tabs[0] ?? null);
+    if (ls.get("opsdeck.code.git") === "1") toggleGit(true);
+    void loadTree();
+  } else {
+    activate(null);
+    if (ls.get("opsdeck.code.git") === "1") toggleGit(true);
+    loadTree().then(async () => {
+      if (gone) return;
+      // reopen the files that were open last time
+      for (const p of prevTabs) {
+        const r = await invoke<{ text: string; mtime: number }>("code_read", { path: p }).catch(() => null);
+        if (gone) return;
+        if (r) addTab(p, base(p), p, r.text, r.mtime, false);
+      }
+      activate(tabs.find((t) => t.path === prevActive) ?? tabs[0] ?? null);
+    });
+  }
+
+  return () => {
+    if (gone) return;
+    if (active && groups[currentGroup].tab === active) active.state = view.state;
+    const snapTabs: TabKept[] = tabs.map((t) => {
+      const st = t === active ? view.state : t.state;
+      const sel = st.selection.main;
+      return {
+        id: t.id, title: t.title, path: t.path, text: st.doc.toString(), saved: t.saved,
+        eol: t.eol, mtime: t.mtime, readonly: t.readonly, preview: t.preview,
+        selection: { anchor: sel.anchor, head: sel.head },
+      };
+    });
+    keptCode = {
+      project, git, open: [...open], expanded: [...expanded], selected: [...selected], selAnchor,
+      tabs: snapTabs, active: active?.id ?? null, tfTool,
+    };
+    gone = true;
+    life.dispose();
+    clearInterval(gitPoll);
+    clearTimeout(findTimer);
+    detachZoom();
+    unregister();
+    for (const s of consoles) s.terminal.dispose();
+    consoles.length = 0;
+    con = null;
+    pipe?.dispose();
+    pipe = null;
+    pipeTab = null;
+    for (const g of groups) g.view.destroy();
+  };
 }

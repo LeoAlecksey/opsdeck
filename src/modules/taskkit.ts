@@ -1,6 +1,7 @@
 /** Shared bits for notes and the task list: the "new task" dialog, tag parsing, reminder cards. */
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./ipc";
 import { listen } from "@tauri-apps/api/event";
+import { TASK_REMINDER } from "./events";
 import { esc, overlay, toast } from "./ui";
 
 export type Task = {
@@ -142,7 +143,7 @@ export const openNote = (path: string, line?: number) => {
 // ----- reminder cards: stay on screen until the user decides -----
 let stack: HTMLElement | null = null;
 export function startReminderCards() {
-  listen<{ key: string; task: Task }>("task-reminder", (e) => {
+  listen<{ key: string; task: Task }>(TASK_REMINDER, (e) => {
     const { key, task } = e.payload;
     stack ??= Object.assign(document.createElement("div"), { className: "remind-stack" });
     if (!stack.isConnected) document.body.appendChild(stack);

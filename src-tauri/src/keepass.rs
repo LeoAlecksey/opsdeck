@@ -2,7 +2,7 @@
 //! on lock / auto-lock. Other modules (connectors, MikroTik) take credentials from here by entry id.
 //! While unlocked, the file is watched: edits made in KeePassXC etc. are re-read with the same key.
 
-use crate::{settings, store::err};
+use crate::{events, settings, store::err};
 use keepass::{
     db::{EntryId, EntryRef},
     Database, DatabaseKey,
@@ -221,7 +221,7 @@ pub async fn kp_unlock(state: State<'_, KeepassState>, mut password: String) -> 
 #[tauri::command]
 pub fn kp_lock(app: AppHandle, state: State<KeepassState>) {
     state.inner.lock().unwrap().take();
-    let _ = app.emit("kp-locked", ());
+    let _ = app.emit(events::KP_LOCKED, ());
 }
 
 #[tauri::command]
@@ -320,7 +320,7 @@ pub fn spawn_autolock(app: AppHandle) {
                 expired
             };
             if expired {
-                let _ = app.emit("kp-locked", ());
+                let _ = app.emit(events::KP_LOCKED, ());
             }
         }
     });
@@ -364,7 +364,7 @@ async fn reload_if_changed(app: &AppHandle) {
             u.reload_fails = 0;
             drop(inner);
             log::info!("keepass: {path} changed on disk, reloaded");
-            let _ = app.emit("kp-changed", ());
+            let _ = app.emit(events::KP_CHANGED, ());
         }
         Err(e) => {
             u.reload_fails += 1;
@@ -374,7 +374,7 @@ async fn reload_if_changed(app: &AppHandle) {
                 u.reload_fails = 0;
                 drop(inner);
                 log::warn!("keepass: reload of {path} failed: {e}");
-                let _ = app.emit("kp-reload-failed", format!(
+                let _ = app.emit(events::KP_RELOAD_FAILED, format!(
                     "База KeePass изменилась, но перечитать её не удалось ({e}). Показана прежняя версия; если сменился пароль — заблокируйте и откройте заново."
                 ));
             }

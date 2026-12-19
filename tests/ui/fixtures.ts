@@ -55,6 +55,14 @@ export class App {
   loaded(file: string) {
     return this.requests.includes(`/src/modules/${file}`);
   }
+  /** Was exactly this path requested since the page started loading? */
+  requested(path: string) {
+    return this.requestIndex(path) >= 0;
+  }
+  /** Position of the request among all requests (-1: never); compare to see what loaded first. */
+  requestIndex(path: string) {
+    return this.requests.indexOf(path);
+  }
   /** Open a section by its sidebar button. */
   async view(id: string) {
     await this.page.click(`#sidebar button[data-view="${id}"]`);

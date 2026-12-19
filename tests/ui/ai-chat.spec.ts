@@ -51,6 +51,38 @@ test.describe("local AI in the AI panel (from feedback)", () => {
     await expect(page.locator(".ai-msg")).toHaveCount(0);
   });
 
+  test("a pixel rocket flies while the local AI thinks and bursts before the answer", async ({ page }) => {
+    // первый кусок ответа придёт не сразу: успеваем увидеть ракету
+    await page.evaluate(() => { (window as any).__DEMO_AI_DELAY = 900; });
+    const input = page.locator(".ai-chat textarea");
+    await input.fill("почему поды перезапускаются?");
+    await input.press("Enter");
+    const answer = page.locator(".ai-msg.assistant").last();
+    await expect(answer.locator(".ai-rocket")).toBeVisible();
+    await expect(answer).toHaveClass(/pending/);
+    // ракета летит вертикально вверх: дорожка выше, чем шире, а по мере полёта меняется только Y
+    const flight = await page.evaluate(() => {
+      const ship = document.querySelector(".ai-rocket-ship")!;
+      const track = document.querySelector(".ai-rocket-track")!;
+      const t = track.getBoundingClientRect();
+      const anim = ship.getAnimations()[0];
+      anim.pause();
+      anim.currentTime = 0;
+      const start = ship.getBoundingClientRect();
+      anim.currentTime = 900;
+      const mid = ship.getBoundingClientRect();
+      return { trackW: t.width, trackH: t.height, dx: Math.round(mid.x - start.x), dy: Math.round(mid.y - start.y) };
+    });
+    expect(flight.trackH).toBeGreaterThan(flight.trackW);
+    expect(Math.abs(flight.dx)).toBeLessThanOrEqual(1);
+    expect(flight.dy).toBeLessThan(-20);
+    // ответ пошёл: ракета исчезла, была вспышка, текст появляется из неё
+    await expect(answer).toHaveClass(/boomed/, { timeout: 4000 });
+    await expect(answer.locator(".ai-rocket")).toHaveCount(0);
+    await expect(answer).not.toHaveClass(/pending/);
+    await expect(answer.locator(".ai-code code")).toHaveText("kubectl get pods -A | grep -v Running");
+  });
+
   test("a long conversation scrolls; the question box stays on screen (from feedback)", async ({ page }) => {
     const long = Array.from({ length: 60 }, (_, i) => `alex@noute:~$ line ${i} of a long pasted output`).join("\n");
     const input = page.locator(".ai-chat textarea");

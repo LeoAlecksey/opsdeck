@@ -2,9 +2,10 @@
  * Настройки ИИ-агента: что ему можно на каждом хосте и чем ограничены его шаги.
  * Сами расследования запускаются в AI-панели терминала, здесь — только правила и журнал.
  */
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./ipc";
 import { icon } from "./icons";
 import { helpBtn } from "./help-btn";
+import { newLife } from "./life";
 import { targets, type Target } from "./monitor";
 import { esc, toast } from "./ui";
 import { natCmp } from "./natsort";
@@ -58,6 +59,7 @@ export const parseRules = (s: string) => [...new Set(s.split(/[,\n]/).map((x) =>
 const list = (xs: string[]) => xs.join(", ");
 
 export function mountAiAgent(root: HTMLElement) {
+  const life = newLife();
   root.innerHTML = `
     <div class="page agent">
       <div class="page-head">
@@ -270,6 +272,7 @@ export function mountAiAgent(root: HTMLElement) {
 
   // хосты добавляют в разделе SSH, а не здесь: перечитываем при каждом открытии раздела, иначе
   // новый хост появлялся только после перезапуска приложения (из отчёта)
-  window.addEventListener("view-shown", (e) => { if ((e as CustomEvent).detail === "agent") load(); });
+  life.on(window, "view-shown", (e) => { if ((e as CustomEvent).detail === "agent") load(); });
   load();
+  return () => life.dispose();
 }

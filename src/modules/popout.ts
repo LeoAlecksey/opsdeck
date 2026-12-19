@@ -3,8 +3,9 @@
  * здесь — только то, что нужно интерфейсу: открыть, узнать список и отправить запрос обратно
  * в главное окно, когда модуль из вынесенного окна просит показать другой раздел.
  */
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./ipc";
 import { emitTo } from "@tauri-apps/api/event";
+import { POPOUT_ROUTE } from "./events";
 import { toast } from "./ui";
 import { t } from "../i18n";
 
@@ -26,7 +27,7 @@ export function popoutOpen(view: string) {
 /** Вынесенное окно: показать раздел в главном окне и поднять его. */
 export function routeToMain(view: string, type?: string, detail?: unknown) {
   const route: Route = { view, type, detail };
-  emitTo("main", "popout-route", route)
+  emitTo("main", POPOUT_ROUTE, route)
     .then(() => invoke("window_focus_main"))
     .catch(() => toast(t("не удалось переключить главное окно"), "err"));
 }

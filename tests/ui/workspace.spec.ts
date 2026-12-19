@@ -241,6 +241,8 @@ test.describe("settings", () => {
     expect((await app.called("ai_set_gpu")).args).toEqual({ on: false });
     await page.locator("input[name=ai_host]").fill("192.0.2.80");
     await page.locator("input[name=ai_model]").fill("qwen3:8b");
+    await expect(page.locator(".ai-remote-warn")).toBeHidden();
+    await page.locator("input[name=ai_remote_enabled]").check();
     await expect(page.locator(".ai-remote-warn")).toContainText("уходят на сервер http://192.0.2.80:11434");
     await expect(page.locator(".ai-remote-warn")).toContainText("без шифрования");
     await page.locator("input[name=ai_host]").fill("localhost");

@@ -2,23 +2,9 @@ import "./modules/appearance";
 import "@xterm/xterm/css/xterm.css";
 import "./styles.css";
 import { mountTerminal } from "./modules/terminal";
-import { mountNetwork } from "./modules/network";
-import { mountConnectors } from "./modules/connectors";
-import { mountK8s } from "./modules/k8s";
-import { mountKeepass } from "./modules/keepass";
-import { mountPassbolt } from "./modules/passbolt";
-import { mountGopass } from "./modules/gopass";
-import { mountNotes } from "./modules/notes";
-import { mountDb } from "./modules/db";
-import { mountTasks } from "./modules/tasks";
-import { mountMikrotik } from "./modules/mikrotik";
-import { mountMonitor } from "./modules/monitor";
-import { mountSettings } from "./modules/settings";
-import { mountAiAgent } from "./modules/aiagent";
-import { mountSftp } from "./modules/sftp";
-import { mountYc } from "./modules/yc";
 import { mountSsh } from "./modules/ssh";
 import { mountAlerts } from "./modules/alerts";
+import { mountTasks } from "./modules/tasks";
 import { checkUpdates } from "./modules/updates";
 import { esc, logUi, overlay, toast } from "./modules/ui";
 import { currentLang, startI18n, t } from "./i18n";
@@ -35,36 +21,43 @@ watchJs((m) => logUi("warn", m));
 // anything that blows up in the UI ends up in the log file (⚙ → Журнал)
 window.addEventListener("error", (e) => logUi("error", `JS: ${e.message} @ ${e.filename}:${e.lineno}:${e.colno}${e.error?.stack ? "\n" + e.error.stack : ""}`));
 window.addEventListener("unhandledrejection", (e) => logUi("error", `Promise: ${e.reason?.stack ?? e.reason}`));
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./modules/ipc";
 import { listen } from "@tauri-apps/api/event";
+import { ALERTS_CHANGED, ALERTS_ERROR, POPOUT_ROUTE, TERM_HANDOFF } from "./modules/events";
 import { registerProvider } from "./modules/palette";
 
 import { icon } from "./modules/icons";
 
 // lazy: the module is a separate chunk, imported and mounted on the first open rather than at startup
-type View = { id: string; svg: string; title: string; mount: (el: HTMLElement) => void | Promise<void>; bottom?: boolean; lazy?: boolean };
+// a mount may return a cleanup function: then turning the module off really unmounts the section
+type Cleanup = () => void;
+type View = { id: string; svg: string; title: string; mount: (el: HTMLElement) => void | Cleanup | Promise<void | Cleanup>; bottom?: boolean; lazy?: boolean };
 
 const views: View[] = [
   { id: "terminal", svg: icon("terminal", 20), title: "Терминал + AI", mount: mountTerminal },
-  { id: "k8s", svg: icon("k8s", 20), title: "Kubernetes", mount: mountK8s },
-  { id: "web", svg: icon("web", 20), title: "Grafana · ArgoCD · GitLab", mount: mountConnectors },
+  // Sections are separate chunks and mount on the first open. Terminal, SSH, alerts and tasks stay:
+  // the first is the default view, the others keep their palette entries and watch for host lists /
+  // firing alerts / reminders while the user is in another section. The password managers come with
+  // SSH, which asks them for credentials.
+  { id: "k8s", svg: icon("k8s", 20), title: "Kubernetes", mount: (el) => import("./modules/k8s").then((m) => m.mountK8s(el)), lazy: true },
+  { id: "web", svg: icon("web", 20), title: "Grafana · ArgoCD · GitLab", mount: (el) => import("./modules/connectors").then((m) => m.mountConnectors(el)), lazy: true },
   { id: "alerts", svg: icon("bell", 20), title: "Алерты", mount: mountAlerts },
-  { id: "net", svg: icon("net", 20), title: "Сеть и DNS", mount: mountNetwork },
+  { id: "net", svg: icon("net", 20), title: "Сеть и DNS", mount: (el) => import("./modules/network").then((m) => m.mountNetwork(el)), lazy: true },
   { id: "ssh", svg: icon("server", 20), title: "SSH", mount: mountSsh },
-  { id: "monitor", svg: icon("activity", 20), title: "Мониторинг хостов", mount: mountMonitor },
-  { id: "sftp", svg: icon("folderOpen", 20), title: "Файлы на хостах", mount: mountSftp },
-  { id: "yc", svg: icon("cloud", 20), title: "Yandex Cloud", mount: mountYc },
+  { id: "monitor", svg: icon("activity", 20), title: "Мониторинг хостов", mount: (el) => import("./modules/monitor").then((m) => m.mountMonitor(el)), lazy: true },
+  { id: "sftp", svg: icon("folderOpen", 20), title: "Файлы на хостах", mount: (el) => import("./modules/sftp").then((m) => m.mountSftp(el)), lazy: true },
+  { id: "yc", svg: icon("cloud", 20), title: "Yandex Cloud", mount: (el) => import("./modules/yc").then((m) => m.mountYc(el)), lazy: true },
   // CodeMirror and yaml are about half of all the code, and only the IDE needs them
   { id: "code", svg: icon("code", 20), title: "IDE: код и git", mount: (el) => import("./modules/code").then((m) => m.mountCode(el)), lazy: true },
-  { id: "db", svg: icon("db", 20), title: "Базы данных", mount: mountDb },
-  { id: "notes", svg: icon("notes", 20), title: "Заметки", mount: mountNotes },
+  { id: "db", svg: icon("db", 20), title: "Базы данных", mount: (el) => import("./modules/db").then((m) => m.mountDb(el)), lazy: true },
+  { id: "notes", svg: icon("notes", 20), title: "Заметки", mount: (el) => import("./modules/notes").then((m) => m.mountNotes(el)), lazy: true },
   { id: "tasks", svg: icon("tasks", 20), title: "Задачи и напоминания", mount: mountTasks },
-  { id: "vault", svg: icon("key", 20), title: "KeePass", mount: mountKeepass },
-  { id: "passbolt", svg: icon("lock", 20), title: "Passbolt", mount: mountPassbolt },
-  { id: "gopass", svg: icon("key", 20), title: "gopass", mount: mountGopass },
-  { id: "winbox", svg: icon("router", 20), title: "MikroTik / WinBox", mount: mountMikrotik },
-  { id: "agent", svg: icon("sparkles", 20), title: "ИИ-агент", mount: mountAiAgent },
-  { id: "settings", svg: icon("settings", 20), title: "Настройки", mount: mountSettings, bottom: true },
+  { id: "vault", svg: icon("key", 20), title: "KeePass", mount: (el) => import("./modules/keepass").then((m) => m.mountKeepass(el)), lazy: true },
+  { id: "passbolt", svg: icon("lock", 20), title: "Passbolt", mount: (el) => import("./modules/passbolt").then((m) => m.mountPassbolt(el)), lazy: true },
+  { id: "gopass", svg: icon("key", 20), title: "gopass", mount: (el) => import("./modules/gopass").then((m) => m.mountGopass(el)), lazy: true },
+  { id: "winbox", svg: icon("router", 20), title: "MikroTik / WinBox", mount: (el) => import("./modules/mikrotik").then((m) => m.mountMikrotik(el)), lazy: true },
+  { id: "agent", svg: icon("sparkles", 20), title: "ИИ-агент", mount: (el) => import("./modules/aiagent").then((m) => m.mountAiAgent(el)), lazy: true },
+  { id: "settings", svg: icon("settings", 20), title: "Настройки", mount: (el) => import("./modules/settings").then((m) => m.mountSettings(el)), bottom: true, lazy: true },
 ];
 
 /** Это окно открыто на одном разделе (метка окна `pop-<раздел>`): боковой колонки в нём нет. */
@@ -85,6 +78,8 @@ const panes = new Map<string, HTMLElement>();
 const ready = new Set<string>();
 // a lazy view still loading: resolves true when mounted, false if its chunk failed to load
 const loading = new Map<string, Promise<boolean>>();
+// views whose module returned a cleanup: they can be turned off for real and mounted again
+const disposers = new Map<string, Cleanup>();
 
 // ----- modules: which views are on (⊞ menu in the sidebar); off ones are not even mounted -----
 const MODULES_KEY = "opsdeck.modules";
@@ -125,11 +120,20 @@ function ensure(id: string): Promise<boolean> {
   panes.set(id, pane);
   const r = v.mount(pane);
   if (!(r instanceof Promise)) {
+    if (r) disposers.set(id, r);
     ready.add(id);
     return Promise.resolve(true);
   }
   pane.innerHTML = `<p class="muted pad view-loading">загрузка…</p>`;
-  const done = r.then(() => {
+  const done = r.then((clean) => {
+    // turned off while its chunk was loading: keep no dead section, mount it again on next enable
+    if (!isOn(id)) {
+      clean?.();
+      panes.delete(id);
+      pane.remove();
+      return false;
+    }
+    if (clean) disposers.set(id, clean);
     ready.add(id);
     // show() announced the view before its module was there to hear it
     if (!pane.hidden) window.dispatchEvent(new CustomEvent("view-shown", { detail: id }));
@@ -144,13 +148,39 @@ function ensure(id: string): Promise<boolean> {
 }
 const mountAtStart = (id: string) => !views.find((v) => v.id === id)?.lazy;
 
+/**
+ * Turn a section off for real. Modules that returned a cleanup stop their timers and listeners and
+ * the pane is dropped; sections that keep their state (open files, a draft, terminal tabs) return
+ * nothing, stay mounted and only hide, as before.
+ */
+function dispose(id: string) {
+  const pane = panes.get(id);
+  const clean = disposers.get(id);
+  if (!pane || !clean) return;
+  disposers.delete(id);
+  ready.delete(id);
+  panes.delete(id);
+  // queued timers and animation frames check root.hidden: let them see the section as closed
+  pane.hidden = true;
+  try {
+    clean();
+  } catch (e) {
+    logUi("error", `view ${id}: ${e instanceof Error ? e.stack ?? e.message : e}`);
+  }
+  pane.remove();
+}
+
 function setModule(id: string, on: boolean) {
   if (on) enabled.add(id); else enabled.delete(id);
   saveModules();
   const btn = sidebar.querySelector<HTMLElement>(`button[data-view="${id}"]`);
   if (btn) btn.hidden = !on;
   if (on) { if (mountAtStart(id)) ensure(id); }
-  else if (panes.get(id)?.hidden === false) show(firstOn());
+  else {
+    const wasActive = panes.get(id)?.hidden === false;
+    dispose(id);
+    if (wasActive) show(firstOn());
+  }
 }
 
 function show(id: string) {
@@ -348,7 +378,7 @@ for (const [type, id] of Object.entries(ROUTED)) {
 
 // главное окно: вынесенное попросило показать раздел (и, если дело было в событии, повторить его)
 if (!POP) {
-  listen<Route>("popout-route", (e) => {
+  listen<Route>(POPOUT_ROUTE, (e) => {
     const { view, type, detail } = e.payload;
     if (!views.some((v) => v.id === view)) return;
     show(view);
@@ -404,7 +434,7 @@ sidebar.addEventListener("click", (e) => { if (dragJustEnded) { e.stopPropagatio
 // a module asked for a terminal tab: switch to the terminal view (the tab itself is created there)
 window.addEventListener("open-terminal", () => show("terminal"));
 // другое окно отдаёт нам вкладку: раздел должен быть смонтирован, иначе сессию некому принять
-listen<string>("term-handoff", (e) => { if (e.payload === winLabel() && !panes.has("terminal")) show("terminal"); });
+listen<string>(TERM_HANDOFF, (e) => { if (e.payload === winLabel() && !panes.has("terminal")) show("terminal"); });
 window.addEventListener("show-view", (e) => show((e as CustomEvent<string>).detail));
 // firing-alerts counter on the 🔔 button
 const setAlertBadge = (n: number) => {
@@ -414,7 +444,8 @@ const setAlertBadge = (n: number) => {
   b.classList.toggle("has-badge", n > 0);
 };
 if (!POP) {
-  listen<number>("alerts-changed", (e) => setAlertBadge(e.payload));
+  listen<number>(ALERTS_CHANGED, (e) => setAlertBadge(e.payload));
+  listen<string>(ALERTS_ERROR, (e) => toast(e.payload, "err"));
   invoke<{ firing: number }>("alerts_get", { historyLimit: 0 }).then((v) => setAlertBadge(v.firing)).catch(() => {});
 
   // quiet update check a little after startup (if enabled in settings): дело главного окна

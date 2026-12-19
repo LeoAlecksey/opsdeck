@@ -1,7 +1,7 @@
 import { relTo } from "./paths";
 import { fileIcon, folderIcon } from "./fileicons";
 import { icon } from "./icons";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./ipc";
 import { findUrls, siteTarget, type Target } from "./urls";
 import type { PtyTerminal } from "./pty";
 import { ask, esc, logUi, toast } from "./ui";

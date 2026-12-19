@@ -1,12 +1,13 @@
 import { helpBtn } from "./help-btn";
 import { icon } from "./icons";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./ipc";
 import { pickEntry } from "./keepass";
 import { pickEntry as pickPassbolt } from "./passbolt";
 import { pickEntry as pickGopass } from "./gopass";
 import { ask, esc, toast, overlay } from "./ui";
 import { registerProvider } from "./palette";
 import { natCmp } from "./natsort";
+import { newLife } from "./life";
 
 type Connector = { id: string; kind: string; name: string; group?: string; url: string; username: string; auth: string; keepass_entry?: string; passbolt_entry?: string; gopass_entry?: string; ingest_token?: string; basic_user?: string; insecure_tls?: boolean };
 
@@ -22,6 +23,8 @@ const KINDS: Record<string, { label: string; auth: string[]; hint: string }> = {
 const AUTH_LABEL: Record<string, string> = { keepass: "из KeePass", passbolt: "из Passbolt", gopass: "из gopass", password: "логин/пароль", token: "токен", none: "без автологина" };
 
 export function mountConnectors(root: HTMLElement) {
+  // the section can be turned off: its native panels, timer and listeners stop with it
+  const life = newLife();
   root.classList.add("web");
   root.innerHTML = `
     <div class="tabbar web-tabs">
@@ -411,8 +414,9 @@ export function mountConnectors(root: HTMLElement) {
   let overlays = 0;
   const saveTabs = () => { try { localStorage.setItem("opsdeck.web.tabs", JSON.stringify(tabs)); } catch { /* ignore */ } };
 
+  let gone = false;
   /** The panel is a native webview on top of this page: only show it while nothing should cover it. */
-  const visible = () => !root.hidden && active !== "home" && overlays === 0;
+  const visible = () => !gone && !root.hidden && active !== "home" && overlays === 0;
 
   function drawTabs() {
     tablist.innerHTML = tabs.map((t) => `<div class="tab ${t.id === active ? "active" : ""}" data-t="${esc(t.id)}">
@@ -447,7 +451,7 @@ export function mountConnectors(root: HTMLElement) {
   }
   // moving the window to another monitor doesn't always resize it: watch the screen itself
   let lastScreen = screenKey();
-  setInterval(() => {
+  const screenTimer = setInterval(() => {
     if (screenKey() !== lastScreen) { lastScreen = screenKey(); place(); }
   }, 1500);
 
@@ -568,7 +572,7 @@ export function mountConnectors(root: HTMLElement) {
   });
 
   /** Open a link (e.g. from an alert): in the matching connector's tab, otherwise in the browser. */
-  window.addEventListener("open-url", async (e) => {
+  life.on(window, "open-url", async (e) => {
     const url = (e as CustomEvent<string>).detail;
     let origin = "";
     try { origin = new URL(url).origin; } catch { return toast("Некорректная ссылка", "err"); }
@@ -582,23 +586,24 @@ export function mountConnectors(root: HTMLElement) {
     openTab(c);
   });
 
-  new ResizeObserver(place).observe(slot);
-  window.addEventListener("resize", place);
-  window.addEventListener("view-shown", (e) => {
+  const placeObserver = new ResizeObserver(place);
+  placeObserver.observe(slot);
+  life.on(window, "resize", place);
+  life.on(window, "view-shown", (e) => {
     if ((e as CustomEvent).detail === "web") { place(); if (active === "home") refresh(); }
     else invoke("web_embed_hide", { id: null }).catch(() => {});
   });
-  window.addEventListener("overlay-open", () => { overlays++; invoke("web_embed_hide", { id: null }).catch(() => {}); });
-  window.addEventListener("overlay-close", () => { overlays = Math.max(0, overlays - 1); place(); });
+  life.on(window, "overlay-open", () => { overlays++; invoke("web_embed_hide", { id: null }).catch(() => {}); });
+  life.on(window, "overlay-close", () => { overlays = Math.max(0, overlays - 1); place(); });
 
   root.querySelector<HTMLElement>("[data-act=add]")!.onclick = () => openDialog(null);
   // from the alerts view: "add Grafana / Alertmanager / AI analyzer"
-  window.addEventListener("add-connector", (e) => {
+  life.on(window, "add-connector", (e) => {
     window.dispatchEvent(new CustomEvent("show-view", { detail: "web" }));
     activate("home");
     openDialog(null, (e as CustomEvent<string>).detail);
   });
-  registerProvider(async () => {
+  const unregister = registerProvider(async () => {
     const list = await invoke<Connector[]>("connectors_list").catch(() => [] as Connector[]);
     return [
       { group: "Веб", title: "Веб-панели: все панели (список)", run: () => { window.dispatchEvent(new CustomEvent("show-view", { detail: "web" })); activate("home"); } },
@@ -619,4 +624,13 @@ export function mountConnectors(root: HTMLElement) {
     saveTabs();
     drawTabs();
   });
+  return () => {
+    gone = true;
+    life.dispose();
+    clearInterval(screenTimer);
+    placeObserver.disconnect();
+    // native pages live in the backend: hide them before the section goes away
+    void invoke("web_embed_hide", { id: null }).catch(() => {});
+    unregister();
+  };
 }

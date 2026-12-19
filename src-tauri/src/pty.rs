@@ -1,6 +1,7 @@
 //! PTY sessions: the terminal tabs and the AI side panel (claude, codex, ...) both run here.
 
 use base64::{engine::general_purpose::STANDARD, Engine};
+use crate::events;
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -46,6 +47,11 @@ const MAX_UNACKED: usize = 1024 * 1024;
 /// A disposed tab stops acknowledging; continuing at a slow pace beats hanging the shell forever.
 /// The budget still holds, so a broken consumer cannot grow memory without bound.
 const ACK_TIMEOUT: Duration = Duration::from_secs(5);
+/// Small reads are joined into one event: a command like `yes` otherwise turns every 16 KB read
+/// into a separate base64 string and IPC message. The pause is short enough that typing still
+/// echoes immediately, and the reader's byte budget keeps the queue bounded meanwhile.
+const OUTPUT_BATCH_BYTES: usize = 32 * 1024;
+const OUTPUT_BATCH_DELAY: Duration = Duration::from_millis(12);
 
 struct OutputFlow {
     state: Mutex<FlowState>,
@@ -132,26 +138,102 @@ fn pump_output<R: Read>(mut reader: R, flow: &OutputFlow, mut on_chunk: impl FnM
     flow.close();
 }
 
+/// Joins consecutive reads into one event. With an empty batch it blocks, so an idle terminal does
+/// not wake up every few milliseconds; once the first read arrives, it waits a little for company.
+fn emit_chunks(rx: mpsc::Receiver<Vec<u8>>, mut emit: impl FnMut(&[u8])) {
+    let mut batch: Vec<u8> = Vec::with_capacity(OUTPUT_BATCH_BYTES);
+    loop {
+        let next = if batch.is_empty() {
+            rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+        } else {
+            rx.recv_timeout(OUTPUT_BATCH_DELAY)
+        };
+        match next {
+            Ok(chunk) => {
+                batch.extend_from_slice(&chunk);
+                if batch.len() >= OUTPUT_BATCH_BYTES {
+                    emit(&batch);
+                    batch.clear();
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                emit(&batch);
+                batch.clear();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if !batch.is_empty() {
+                    emit(&batch);
+                }
+                return;
+            }
+        }
+    }
+}
+
 /// Session log shared with the reader thread; `None` while not recording.
 type Recorder = std::sync::Arc<Mutex<Option<Recording>>>;
 
 struct Recording {
-    file: std::io::BufWriter<std::fs::File>,
+    text: PlainText<std::fs::File>,
     path: std::path::PathBuf,
 }
 
 impl Recording {
     /// Terminal output → readable text: escape sequences removed, CRLF → LF, bare CR dropped.
     fn write(&mut self, bytes: &[u8]) {
-        let plain = strip_ansi_escapes::strip(bytes);
-        let text: Vec<u8> = plain.into_iter().filter(|&b| b != b'\r' && (b >= 0x20 || b == b'\n' || b == b'\t')).collect();
-        let _ = self.file.write_all(&text);
-        let _ = self.file.flush();
+        self.text.write(bytes);
     }
     fn finish(mut self) -> std::path::PathBuf {
-        let _ = writeln!(self.file, "\n# --- запись остановлена {} ---", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"));
-        let _ = self.file.flush();
+        let _ = writeln!(self.text.out, "\n# --- запись остановлена {} ---", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"));
+        let _ = self.text.flush();
         self.path
+    }
+}
+
+/// Strips terminal escapes from a stream. The parser keeps its state between writes, so a sequence
+/// split by a read boundary is removed whole; the line writer gives the log the latest complete
+/// lines without a flush after every chunk.
+struct PlainText<W: Write> {
+    out: std::io::LineWriter<W>,
+    parser: vte::Parser,
+}
+
+impl<W: Write> PlainText<W> {
+    fn new(out: W) -> Self {
+        Self { out: std::io::LineWriter::new(out), parser: vte::Parser::new() }
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        let mut sink = PlainSink { out: &mut self.out };
+        self.parser.advance(&mut sink, bytes);
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.out.flush()
+    }
+
+    #[cfg(test)]
+    fn into_inner(self) -> W {
+        self.out.into_inner().ok().expect("writing to a Vec<u8> cannot fail")
+    }
+}
+
+/// Printable characters, tabs and line feeds go to the log; escape sequences and the rest of the
+/// control bytes do not.
+struct PlainSink<'a, W: Write> {
+    out: &'a mut std::io::LineWriter<W>,
+}
+
+impl<W: Write> vte::Perform for PlainSink<'_, W> {
+    fn print(&mut self, c: char) {
+        let mut buf = [0u8; 4];
+        let _ = self.out.write_all(c.encode_utf8(&mut buf).as_bytes());
+    }
+
+    fn execute(&mut self, byte: u8) {
+        if byte == b'\n' || byte == b'\t' {
+            let _ = self.out.write_all(&[byte]);
+        }
     }
 }
 
@@ -298,9 +380,9 @@ pub fn pty_spawn(app: AppHandle, window: tauri::WebviewWindow, state: State<PtyS
                 return;
             }
             if let Some(r) = rec.lock().unwrap().take() {
-                let _ = app.emit(&format!("pty-record-{id}"), r.finish().to_string_lossy().into_owned());
+                let _ = app.emit(&events::pty_record(&id), r.finish().to_string_lossy().into_owned());
             }
-            let _ = app.emit(&format!("pty-exit-{id}"), ());
+            let _ = app.emit(&events::pty_exit(&id), ());
         }
     };
     if cfg!(windows) {
@@ -317,13 +399,25 @@ pub fn pty_spawn(app: AppHandle, window: tauri::WebviewWindow, state: State<PtyS
     // immediately, and an ack that arrives before insertion would be lost.
     std::thread::spawn(move || {
         let flow = reader_output;
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        let emitter = {
+            let (app, id) = (app.clone(), id.clone());
+            std::thread::spawn(move || {
+                emit_chunks(rx, |bytes| {
+                    // base64 keeps multi-byte UTF-8 sequences split across reads intact
+                    let _ = app.emit(&events::pty_data(&id), STANDARD.encode(bytes));
+                });
+            })
+        };
         pump_output(reader, &flow, |bytes| {
-            // base64 keeps multi-byte UTF-8 sequences split across reads intact
-            let _ = app.emit(&format!("pty-data-{id}"), STANDARD.encode(bytes));
             if let Some(r) = rec.lock().unwrap().as_mut() {
                 r.write(bytes);
             }
+            let _ = tx.send(bytes.to_vec());
         });
+        drop(tx);
+        // the last batch goes out before pty-exit, so the tail of the output is not lost
+        let _ = emitter.join();
         finish();
     });
 
@@ -512,9 +606,9 @@ pub async fn pty_record_start(app: AppHandle, id: String, title: String) -> Resu
         let now = chrono::Local::now();
         let safe: String = title.chars().map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '_' }).take(40).collect();
         let path = records_dir()?.join(format!("{}_{}.log", now.format("%Y-%m-%d_%H-%M-%S"), safe.trim_matches('_')));
-        let file = std::fs::File::create(&path).map_err(err)?;
+        let mut file = std::fs::File::create(&path).map_err(err)?;
         crate::store::restrict(&path, 0o600)?;
-        let mut file = std::io::BufWriter::new(file);
+        // the header goes in before the parser takes over the file
         let _ = writeln!(file, "# OpsDeck — запись терминала «{title}», начата {}\n", now.format("%Y-%m-%d %H:%M:%S"));
         Ok::<_, String>((path, file))
     })
@@ -538,7 +632,7 @@ pub async fn pty_record_start(app: AppHandle, id: String, title: String) -> Resu
         let _ = std::fs::remove_file(&path);
         return Ok(existing);
     }
-    *rec = Some(Recording { file, path: path.clone() });
+    *rec = Some(Recording { text: PlainText::new(file), path: path.clone() });
     Ok(path.to_string_lossy().into_owned())
 }
 
@@ -858,5 +952,60 @@ mod tests {
             wslenv(Some("KUBECONFIG/up"), &["TERM", "KUBECONFIG/l"]),
             "KUBECONFIG/up:TERM"
         );
+    }
+
+    // The regression: every 16 KB read was its own base64 event; small reads must share one event.
+    #[test]
+    fn small_output_reads_share_one_event() {
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        for piece in ["one", " ", "two"] {
+            tx.send(piece.as_bytes().to_vec()).unwrap();
+        }
+        drop(tx);
+        let mut got: Vec<Vec<u8>> = Vec::new();
+        emit_chunks(rx, |bytes| got.push(bytes.to_vec()));
+        assert_eq!(got, [b"one two".to_vec()]);
+    }
+
+    #[test]
+    fn a_full_batch_is_emitted_before_the_tail() {
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        let half = vec![b'x'; OUTPUT_BATCH_BYTES / 2];
+        tx.send(half.clone()).unwrap();
+        tx.send(half.clone()).unwrap();
+        tx.send(half).unwrap();
+        drop(tx);
+        let mut sizes: Vec<usize> = Vec::new();
+        emit_chunks(rx, |bytes| sizes.push(bytes.len()));
+        assert_eq!(sizes, [OUTPUT_BATCH_BYTES, OUTPUT_BATCH_BYTES / 2]);
+    }
+
+    #[test]
+    fn the_last_batch_is_flushed_when_the_reader_ends() {
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        tx.send(b"bye".to_vec()).unwrap();
+        drop(tx);
+        let mut got: Vec<Vec<u8>> = Vec::new();
+        emit_chunks(rx, |bytes| got.push(bytes.to_vec()));
+        assert_eq!(got, [b"bye".to_vec()]);
+    }
+
+    /// The reader hands output over in 16 KB chunks: an escape sequence cut in half must still be
+    /// removed whole, or the log shows its tail as text.
+    #[test]
+    fn the_session_log_strips_an_escape_sequence_split_between_reads() {
+        let mut log = PlainText::new(Vec::new());
+        log.write(b"\x1b[3");
+        log.write(b"2mgreen\x1b[0m\r\n");
+        log.write(b"tab\there\n");
+        assert_eq!(String::from_utf8(log.into_inner()).unwrap(), "green\ntab\there\n");
+    }
+
+    #[test]
+    fn the_session_log_keeps_a_utf8_character_split_between_reads() {
+        let mut log = PlainText::new(Vec::new());
+        log.write(b"d\xd0");
+        log.write(b"\xb4\n");
+        assert_eq!(String::from_utf8(log.into_inner()).unwrap(), "dд\n");
     }
 }

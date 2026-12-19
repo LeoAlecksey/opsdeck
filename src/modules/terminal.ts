@@ -1,8 +1,9 @@
 import { helpBtn } from "./help-btn";
 import { icon } from "./icons";
 import { sshTarget as parseSshTarget } from "./sshargs";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./ipc";
 import { listen } from "@tauri-apps/api/event";
+import { IDE_STATUS, ptyRecord, TERM_HANDOFF } from "./events";
 import { Adopt, PtyTerminal, SpawnOpts, termFontSize, termFontStep } from "./pty";
 import { Block, fmtDuration } from "./blocks";
 import { pickSshHost } from "./hostpick";
@@ -301,7 +302,7 @@ export function mountTerminal(root: HTMLElement) {
       bar.querySelector(".reconnect-text")!.textContent = pane.spawn.program ? `${t("Соединение закрыто")}: ${[pane.spawn.program, ...(pane.spawn.args ?? [])].join(" ").slice(0, 80)}` : t("Сессия завершена");
       bar.hidden = false;
     };
-    pty.listen<string>(`pty-record-${pty.id}`, (e) => {
+    pty.listen<string>(ptyRecord(pty.id), (e) => {
       if (!pane.recording) return;
       pane.recording = undefined;
       toast(`Сессия завершилась, запись сохранена: ${e.payload}`);
@@ -602,7 +603,7 @@ export function mountTerminal(root: HTMLElement) {
   }
   // окно только что открылось — вкладка уже ждёт; открытое заранее узнаёт о ней из события
   takeHandoff();
-  listen<string>("term-handoff", (e) => { if (e.payload === winLabel()) takeHandoff(); });
+  listen<string>(TERM_HANDOFF, (e) => { if (e.payload === winLabel()) takeHandoff(); });
 
   // ----- tabs -----
 
@@ -965,12 +966,19 @@ export function mountTerminal(root: HTMLElement) {
   }
 
   let sysBusy = false;
-  let lastRemoteKey = "";
+  // a remote probe starts an ssh command over the shared connection, so it runs every 10 s rather
+  // than every 2.5 s like the local read; another host (or coming back from a local tab) is probed
+  // at once, so the bar never shows the wrong machine for long
+  const REMOTE_EVERY = 10_000;
+  let remoteProbe = { key: "", at: 0 };
+  let shownKey = "";
   async function updateSysbar() {
     if (sysBusy || root.hidden || document.hidden) return;
-    sysBusy = true;
     const target = sshTarget(activePane());
     const key = target?.join(" ") ?? "";
+    if (target && key === remoteProbe.key && key === shownKey && Date.now() - remoteProbe.at < REMOTE_EVERY) return;
+    sysBusy = true;
+    if (target) remoteProbe = { key, at: Date.now() };
     try {
       const s = target ? await invoke<Stats>("sys_remote", { args: target }) : await invoke<Stats>("sys_local");
       const mem = s.mem_total ? (100 * s.mem_used) / s.mem_total : 0;
@@ -984,11 +992,11 @@ export function mountTerminal(root: HTMLElement) {
         ${s.swap_used > 0 ? `<span class="${lvl(s.swap_total ? (100 * s.swap_used) / s.swap_total : 0)}">swap <b>${gb(s.swap_used)}</b></span>` : ""}
         ${s.disk_total ? `<span class="${lvl(disk)}">${esc(s.disk_mount || "/")} <b>${gb(s.disk_used)}</b> / ${gb(s.disk_total)} <span class="muted">${disk.toFixed(0)}%</span></span>` : ""}
         <span class="muted">up ${upt(s.uptime)}</span>`;
-      lastRemoteKey = key;
+      shownKey = key;
     } catch (e) {
       if (target) {
         sysbar.innerHTML = `<span class="sb-host remote">🌐 ${esc(target[target.length - 1])}</span><span class="muted">${esc(String(e))}</span>`;
-        lastRemoteKey = key;
+        shownKey = key;
       }
     } finally {
       sysBusy = false;
@@ -1004,7 +1012,7 @@ export function mountTerminal(root: HTMLElement) {
     ideEl.textContent = n ? "◆ Claude IDE" : "";
     ideEl.title = n ? "Claude Code подключён к OpsDeck: видит выделение в заметках, @-упоминания" : "";
   };
-  listen<number>("ide-status", (e) => setIde(e.payload));
+  listen<number>(IDE_STATUS, (e) => setIde(e.payload));
   invoke<{ clients: number }>("ide_status").then((s) => setIde(s.clients)).catch(() => {});
 
   // ----- wiring -----

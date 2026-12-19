@@ -1,8 +1,11 @@
+import { scalingRows } from "./k8s-scaling";
 import { helpBtn } from "./help-btn";
 import { icon } from "./icons";
+import { newLife } from "./life";
 import { locale, t } from "../i18n";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./ipc";
 import { listen, UnlistenFn } from "@tauri-apps/api/event";
+import { k8sLog, k8sLogEnd, k8sLogPods, k8sWatch } from "./events";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
@@ -14,6 +17,7 @@ import { bucketTitle, buckets, parseLogLine, type Bucket, type Level } from "./l
 import { registerProvider } from "./palette";
 import { matches, parseSelector, type Term } from "./labelsel";
 import { collectLabels, findLabels, pickedValues, toggleLabel, type LabelGroup } from "./labelpick";
+import { RowsCache } from "./k8s-rows";
 import type { OpenTerminalDetail } from "./terminal";
 
 type CtxInfo = {
@@ -78,7 +82,7 @@ function memBytes(q?: string): number {
 }
 const fmtMem = (b: number) => (b >= 1024 ** 3 ? `${(b / 1024 ** 3).toFixed(1)}Gi` : `${Math.round(b / 1024 ** 2)}Mi`);
 
-type KindDef = { id: string; label: string; group: string; namespaced: boolean; cols: Col[]; source?: "helm" | "history" | "issues" | "checks"; crd?: boolean };
+type KindDef = { id: string; label: string; group: string; namespaced: boolean; cols: Col[]; source?: "helm" | "history" | "issues" | "checks" | "scaling"; crd?: boolean; externalSecretKind?: "ExternalSecret" | "ClusterExternalSecret" | "SecretStore" | "ClusterSecretStore" };
 type CrdInfo = { id: string; group: string; version: string; kind: string; plural: string; namespaced: boolean;
   columns: { name: string; type: string; jsonPath: string }[] };
 
@@ -97,6 +101,55 @@ function crdKind(c: CrdInfo): KindDef {
   }
   cols.push(ageCol);
   return { id: c.id, label: c.kind, group: c.group, namespaced: c.namespaced, cols, crd: true };
+}
+
+
+/** Ready condition shared by the External Secrets Operator resources. */
+function externalSecretReady(o: Obj, kind: string): Obj | undefined {
+  const conditions: Obj[] = o.status?.conditions ?? [];
+  if (kind === "ClusterExternalSecret") {
+    return conditions.find((c) => c.type === "NotReady")
+      ?? conditions.find((c) => c.type === "PartiallyReady")
+      ?? conditions.find((c) => c.type === "Ready");
+  }
+  return conditions.find((c) => c.type === "Ready");
+}
+
+function externalSecretKindDef(c: CrdInfo): KindDef {
+  const condition = (o: Obj) => externalSecretReady(o, c.kind);
+  const state: Col = {
+    h: t("Готовность"),
+    v: (o) => condition(o)?.type === "PartiallyReady" ? t("Частично готово")
+      : condition(o)?.type === "NotReady" ? t("Не готово")
+      : condition(o)?.status === "True" ? t("Готов")
+      : condition(o)?.status === "False" ? t("Ошибка") : t("Неизвестно"),
+    cls: (o) => condition(o)?.type === "PartiallyReady" ? "warn"
+      : condition(o)?.type === "NotReady" || condition(o)?.status === "False" ? "bad"
+      : condition(o)?.status === "True" ? "ok" : "muted"
+  };
+  const cols: Col[] = [name];
+  if (c.namespaced) cols.push(ns);
+  cols.push(
+    state,
+    { h: t("Причина"), v: (o) => condition(o)?.reason ?? "", cls: () => "muted" },
+    { h: t("Сообщение оператора"), v: (o) => condition(o)?.message ?? "", cls: () => "wrap" }
+  );
+  if (c.kind === "ExternalSecret") {
+    cols.push(
+      { h: t("Целевой Secret"), v: (o) => o.spec?.target?.name ?? o.metadata?.name ?? "" },
+      { h: t("Хранилище"), v: (o) => o.spec?.secretStoreRef?.name ? `${o.spec.secretStoreRef.kind ?? "SecretStore"}/${o.spec.secretStoreRef.name}` : "" },
+      { h: t("Последнее обновление"), v: (o) => o.status?.refreshTime ? age(o.status.refreshTime) : "", sort: (o) => -ts(o.status?.refreshTime) }
+    );
+  } else if (c.kind === "ClusterExternalSecret") {
+    cols.push(
+      { h: t("Имя ExternalSecret"), v: (o) => o.spec?.externalSecretName ?? "" },
+      { h: t("Синхронизированные namespaces"), v: (o) => Array.isArray(o.status?.provisionedNamespaces) ? o.status.provisionedNamespaces.length : "" }
+    );
+  } else {
+    cols.push({ h: t("Провайдер"), v: (o) => Object.keys(o.spec?.provider ?? {})[0] ?? "" });
+  }
+  cols.push(ageCol);
+  return { id: c.id, label: c.kind, group: "External Secrets", namespaced: c.namespaced, cols, crd: true, externalSecretKind: c.kind as KindDef["externalSecretKind"] };
 }
 
 const eventCols: Col[] = [
@@ -127,6 +180,11 @@ const checkCols: Col[] = [sevCol, { h: "Область", v: (o) => CAT_LABEL[o.d
 const KINDS: KindDef[] = [
   { id: "issues", label: "Проблемы", group: "Диагностика", namespaced: true, source: "issues", cols: issueCols },
   { id: "checks", label: "Проверки", group: "Диагностика", namespaced: true, source: "checks", cols: checkCols },
+  { id: "scaling", label: "Autoscaling", group: "Диагностика", namespaced: true, source: "scaling", cols: [
+    { h: "Статус", v: o => o.limited ? t("Лимит достигнут") : o.message ? t("Внимание") : o.ready ? t("Готов") : "—",
+      sort: o => o.rank, cls: o => o.message ? "bad" : o.limited ? "warn" : o.ready ? "ok" : "muted" },
+    name, ns, { h: "Ресурсы / лимит", v: o => o.usage, cls: () => "wrap" },
+    { h: "Причина", v: o => o.message, cls: () => "wrap" }, ageCol] },
   { id: "pods", label: "Pods", group: "Workloads", namespaced: true, cols: [
     name, ns,
     { h: "Ready", v: (o) => { const cs = o.status?.containerStatuses ?? []; return `${cs.filter((c: Obj) => c.ready).length}/${o.spec.containers.length}`; } },
@@ -352,6 +410,9 @@ const store = {
 // ---------- view ----------
 
 export function mountK8s(root: HTMLElement) {
+  // the section can be turned off: its watch, log stream, timers and listeners stop with it
+  const life = newLife();
+  let unmounted = false;
   root.classList.add("k8s");
   root.innerHTML = `
     <aside class="k8s-side">
@@ -473,18 +534,25 @@ export function mountK8s(root: HTMLElement) {
   let contexts: CtxInfo[] = [];
   let ctx: CtxInfo | null = null;
   let crdKinds: KindDef[] = [];
-  const allKinds = () => [...KINDS, ...crdKinds];
+  let externalSecretKinds: KindDef[] = [];
+  const allKinds = () => [...KINDS, ...externalSecretKinds, ...crdKinds];
   // Pods by default (the diagnostics are first in the list, but open only on purpose)
   const PODS = KINDS.find((k) => k.id === "pods")!;
   let kind = KINDS.find((k) => k.id === store.get("kind")) ?? PODS;
   let items: Obj[] = [];
   let nodeLabels = new Map<string, Record<string, string>>();
+  // Versions of the inputs that are not part of the filter text: node labels and live metrics
+  // change behind the same `items` array and must invalidate the filtered/sorted rows.
+  let labelsSeq = 0;
+  let metricsSeq = 0;
+  const rowCache = new RowsCache<Obj>();
   async function loadNodeLabels(seq: number, force = false) {
     if (kind.id !== "pods" || !ctx || (!force && !nfilterIn.value.trim())) return;
     try {
       const nodes = await invoke<Obj[]>("k8s_list", { ctx: ref(), kind: "nodes", namespace: null });
       if (seq !== loadSeq || kind.id !== "pods") return;
       nodeLabels = new Map(nodes.map((n) => [n.metadata.name, n.metadata.labels ?? {}]));
+      labelsSeq++;
       render();
     } catch {
       // Listing pods may be allowed even when listing nodes is forbidden.
@@ -591,18 +659,18 @@ export function mountK8s(root: HTMLElement) {
   labelPop.addEventListener("keydown", (e) => {
     if (e.key === "Escape") { e.stopPropagation(); closeLabelPick(); }
   });
-  document.addEventListener("pointerdown", (e) => {
+  life.on(document, "pointerdown", (e) => {
     if (!labelPick) return;
     const t = e.target as Node;
     if (labelPop.contains(t) || labelPick.anchor.contains(t)) return;
     closeLabelPick();
   });
-  window.addEventListener("resize", closeLabelPick);
+  life.on(window, "resize", closeLabelPick);
 
   let sortCol = 0, sortDir = 1;
   let selected: string | null = null; // "ns/name"
   let loadSeq = 0;
-  let loading = false;
+  let loading = 0;
   let drawerCleanup: (() => void) | null = null;
 
   const ref = (): Ctx => ({ file: ctx!.file, context: ctx!.context });
@@ -764,9 +832,9 @@ export function mountK8s(root: HTMLElement) {
     items = [];
     root.classList.add("loading");
     render();
-    const crds = loadCrds(c);
+    const crds = discovery = loadCrds(c);
     await loadNamespaces(c);
-    if (kind.crd) await crds;
+    if (kind.crd || kind.source === "scaling") await crds;
     if (seq !== loadSeq || !ctx || ctxKey(ctx) !== ctxKey(c)) return;
     usage.clear();
     startWatch();
@@ -855,15 +923,21 @@ export function mountK8s(root: HTMLElement) {
 
   // ----- kinds -----
 
+  let discovery = Promise.resolve();
   async function loadCrds(c: CtxInfo) {
     const list = await invoke<CrdInfo[]>("k8s_crds", { ctx: { file: c.file, context: c.context } }).catch(() => [] as CrdInfo[]);
     if (!ctx || ctxKey(ctx) !== ctxKey(c)) return;
-    // Argo Applications already have a hand-made table
-    crdKinds = list.filter((c) => !(c.group === "argoproj.io" && c.kind === "Application")).map(crdKind);
+    // Argo Applications already have a hand-made table. Give ESO resources a focused view.
+    const esoKinds = new Set(["ExternalSecret", "ClusterExternalSecret", "SecretStore", "ClusterSecretStore"]);
+    externalSecretKinds = list.filter((c) => c.group === "external-secrets.io" && esoKinds.has(c.kind)).map(externalSecretKindDef);
+    crdKinds = list.filter((c) =>
+      !(c.group === "argoproj.io" && c.kind === "Application") &&
+      !(c.group === "external-secrets.io" && esoKinds.has(c.kind))
+    ).map(crdKind);
     const saved = store.get("kind");
-    const restored = saved?.startsWith("crd:") ? crdKinds.find((k) => k.id === saved) : undefined;
+    const restored = saved?.startsWith("crd:") ? [...externalSecretKinds, ...crdKinds].find((k) => k.id === saved) : undefined;
     if (restored) kind = restored;
-    else if (kind.crd && !crdKinds.some((k) => k.id === kind.id)) kind = PODS; // CRD missing in this cluster
+    else if (kind.crd && !allKinds().some((k) => k.id === kind.id)) kind = PODS; // CRD missing in this cluster
     renderKinds();
   }
 
@@ -897,6 +971,18 @@ export function mountK8s(root: HTMLElement) {
       b.textContent = k.label;
       b.onclick = () => selectKind(k);
       kindList.appendChild(b);
+    }
+    if (externalSecretKinds.length) {
+      kindList.insertAdjacentHTML("beforeend", `<div class="side-head small">External Secrets <span class="muted">${externalSecretKinds.length}</span></div>`);
+      for (const k of externalSecretKinds) {
+        const b = document.createElement("button");
+        b.className = "kind-item crd-item";
+        b.classList.toggle("active", k.id === kind.id);
+        b.textContent = k.label;
+        b.title = `${k.label}.external-secrets.io`;
+        b.onclick = () => selectKind(k);
+        kindList.appendChild(b);
+      }
     }
     if (crdKinds.length) {
       kindList.insertAdjacentHTML("beforeend", `<div class="side-head small">Custom resources <span class="muted">${crdKinds.length}</span></div>
@@ -961,13 +1047,14 @@ export function mountK8s(root: HTMLElement) {
   async function startWatch() {
     stopWatch();
     if (!ctx) return;
-    if (kind.source || !autoCb.checked) return refresh();
+    if (kind.source || !autoCb.checked) return refresh(true);
     const id = `w${++loadSeq}`;
     nodeLabels = new Map();
+    labelsSeq++;
     void loadNodeLabels(loadSeq);
     watchId = id;
     root.classList.add("loading");
-    const un = await listen<WatchMsg>(`k8s-watch-${id}`, (e) => {
+    const un = await listen<WatchMsg>(k8sWatch(id), (e) => {
       if (watchId !== id) return;
       const m = e.payload;
       if (m.type === "error") {
@@ -1011,15 +1098,38 @@ export function mountK8s(root: HTMLElement) {
       .catch((err) => { errBox.hidden = false; errBox.textContent = String(err); root.classList.remove("loading"); render(); });
   }
 
-  async function refresh() {
-    if (!ctx || loading) return;
-    loading = true;
+  async function loadScaling(seq: number) {
+    await discovery;
+    if (seq !== loadSeq) return [];
+    const sources = new Map([["Pod", "pods"], ["HorizontalPodAutoscaler", "horizontalpodautoscalers"], ["Event", "events"]]);
+    for (const k of crdKinds) {
+      if (/^crd:karpenter[.]sh[/]/.test(k.id) && ["NodePool", "NodeClaim"].includes(k.label)
+        || /^crd:keda[.]sh[/]/.test(k.id) && k.label === "ScaledObject") sources.set(k.label, k.id);
+    }
+    const data: Record<string, Obj[]> = {};
+    const errors: Obj[] = [];
+    await Promise.all([...sources].map(async ([type, id]) => {
+      try {
+        data[type] = await invoke<Obj[]>("k8s_list", { ctx: ref(), kind: id,
+          namespace: type === "NodePool" || type === "NodeClaim" ? null : currentNs() || null });
+      } catch (e) {
+        errors.push({ metadata: { name: type }, message: String(e), rank: -1, usage: "" });
+      }
+    }));
+    return [...errors, ...scalingRows(data)];
+  }
+
+  async function refresh(restart = false) {
+    if (!ctx || (loading && !restart)) return;
     const seq = ++loadSeq;
+    loading = seq;
     nodeLabels = new Map();
+    labelsSeq++;
     void loadNodeLabels(seq);
     root.classList.add("loading");
     try {
-      const list = kind.source === "helm"
+      const list = kind.source === "scaling" ? await loadScaling(seq)
+        : kind.source === "helm"
         ? await invoke<Obj[]>("k8s_helm_releases", { ctx: ref(), namespace: currentNs() || null })
         : kind.source === "history" ? await loadHistory()
         : kind.source === "issues" || kind.source === "checks" ? await loadDiag(kind.source)
@@ -1037,8 +1147,8 @@ export function mountK8s(root: HTMLElement) {
       setStale(true);
       render();
     } finally {
-      loading = false;
-      root.classList.remove("loading");
+      if (loading === seq) loading = 0;
+      if (seq === loadSeq) root.classList.remove("loading");
     }
   }
 
@@ -1127,6 +1237,7 @@ export function mountK8s(root: HTMLElement) {
   async function loadMetrics() {
     if (!ctx || root.hidden || !["pods", "nodes"].includes(kind.id)) return;
     const key = `${ctxKey(ctx)}|${kind.id}|${currentNs()}`;
+    const wasOk = metricsOk;
     try {
       const list = await invoke<Usage[]>("k8s_metrics", { ctx: ref(), kind: kind.id, namespace: currentNs() || null });
       if (key !== `${ctx && ctxKey(ctx)}|${kind.id}|${currentNs()}`) return;
@@ -1146,6 +1257,8 @@ export function mountK8s(root: HTMLElement) {
     } catch {
       metricsOk = false; // no metrics-server or no RBAC: just no columns
     }
+    // only live numbers (or losing the columns) change the rows; a failed poll changes nothing
+    if (metricsOk || wasOk) metricsSeq++;
     queueRender();
   }
   const metricCols = (): Col[] => {
@@ -1251,16 +1364,26 @@ export function mountK8s(root: HTMLElement) {
       nfilterIn.setAttribute("aria-invalid", "true");
       nfilterIn.dataset.err = (e as Error).message;
     }
-    const rows = items.filter((o) => !sel.length || matches(sel, o.metadata?.labels))
-      .filter((o) => !nodeSel.length || kind.id !== "pods" && kind.id !== "nodes"
-        || kind.id === "nodes" && matches(nodeSel, o.metadata?.labels)
-        || kind.id === "pods" && !!nodeLabels.get(o.spec?.nodeName) && matches(nodeSel, nodeLabels.get(o.spec.nodeName)))
-      .filter((o) => !q || cols.some((c) => String(c.v(o)).toLowerCase().includes(q)));
-    const sc = cols[sortCol];
-    const sv = (o: Obj) => (sc.sort ?? sc.v)(o);
-    rows.sort((a, b) => {
-      const x = sv(a), y = sv(b);
-      return (typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y), undefined, { numeric: true })) * sortDir;
+    // всё, от чего зависят строки: сами объекты (ссылка на массив), фильтры, сортировка,
+    // метки нод и живые метрики. Пока ничего не изменилось, фильтровать и сортировать незачем.
+    const rowsKey = [
+      labelsSeq, metricsSeq, kind.id, kind.source ?? "", ctx ? ctxKey(ctx) : "", currentNs(),
+      filterIn.value, lfilterIn.value, nfilterIn.value, sortCol, sortDir,
+      cols.map((c) => c.h).join("|"),
+    ].join("\u0000");
+    const rows = rowCache.get(items, rowsKey, () => {
+      const out = items.filter((o) => !sel.length || matches(sel, o.metadata?.labels))
+        .filter((o) => !nodeSel.length || kind.id !== "pods" && kind.id !== "nodes"
+          || kind.id === "nodes" && matches(nodeSel, o.metadata?.labels)
+          || kind.id === "pods" && !!nodeLabels.get(o.spec?.nodeName) && matches(nodeSel, nodeLabels.get(o.spec.nodeName)))
+        .filter((o) => !q || cols.some((c) => String(c.v(o)).toLowerCase().includes(q)));
+      const sc = cols[sortCol];
+      const sv = (o: Obj) => (sc.sort ?? sc.v)(o);
+      out.sort((a, b) => {
+        const x = sv(a), y = sv(b);
+        return (typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y), undefined, { numeric: true })) * sortDir;
+      });
+      return out;
     });
     if (rowOffset >= rows.length) rowOffset = Math.max(0, Math.ceil(rows.length / PAGE_SIZE) - 1) * PAGE_SIZE;
     const visibleRows = rows.slice(rowOffset, rowOffset + PAGE_SIZE).map((o) => ({ o, cells: cols.map((c) => String(c.v(o))) }));
@@ -1280,6 +1403,7 @@ export function mountK8s(root: HTMLElement) {
     }
     syncPickBar();
     countEl.textContent = ctx ? `${rows.length > PAGE_SIZE ? `${rowOffset + 1}–${rowOffset + visibleRows.length} из ` : ""}${rows.length}${rows.length !== items.length ? ` (всего ${items.length})` : ""}` : "";
+    if (kind.source === "scaling" && ctx) countEl.textContent += " · Pending: " + rows.filter(o => o.metadata.name.startsWith("Pod/")).length;
     prevRows.hidden = rowOffset === 0;
     nextRows.hidden = rowOffset + PAGE_SIZE >= rows.length;
     openPending();
@@ -1382,8 +1506,12 @@ export function mountK8s(root: HTMLElement) {
     const el = e.target as HTMLElement;
     if (el.classList.contains("pick-all")) {
       // the header tick covers what is on screen now, not everything loaded
+      const tick = (el as HTMLInputElement).checked;
+      // a filter typed a moment ago is still waiting for its pause: apply it before choosing rows,
+      // otherwise «выбрать показанные» would grab the rows the filter is about to hide
+      if (filterTimer) { clearTimeout(filterTimer); filterTimer = 0; render(); }
       const keys = [...tbody.querySelectorAll<HTMLElement>("tr[data-key]")].map((r) => r.dataset.key!);
-      if ((el as HTMLInputElement).checked) keys.forEach((k) => picked.add(k)); else keys.forEach((k) => picked.delete(k));
+      if (tick) keys.forEach((k) => picked.add(k)); else keys.forEach((k) => picked.delete(k));
       render();
       return;
     }
@@ -1436,7 +1564,7 @@ export function mountK8s(root: HTMLElement) {
   }
   const atCursor = () => items.find((x) => keyOf(x) === cursor);
 
-  window.addEventListener("opsdeck-shortcut", (event) => {
+  life.on(window, "opsdeck-shortcut", (event) => {
     if (root.hidden) return;
     const id = (event as CustomEvent<string>).detail;
     const kinds = () => [...kindList.querySelectorAll<HTMLElement>(".kind-item")];
@@ -1466,7 +1594,7 @@ export function mountK8s(root: HTMLElement) {
     }
   });
 
-  document.addEventListener("keydown", (e) => {
+  life.on<KeyboardEvent>(document, "keydown", (e) => {
     if (root.hidden || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
     // в полях ввода и в терминале стрелки и пробел принадлежат им
     if ((e.target as HTMLElement | null)?.closest("input, textarea, select, .xterm, .cm-editor, dialog")) return;
@@ -1495,11 +1623,19 @@ export function mountK8s(root: HTMLElement) {
     }
   });
 
-  filterIn.oninput = () => { resetRowLimit(); render(); };
-  lfilterIn.oninput = () => { resetRowLimit(); render(); };
-  nfilterIn.oninput = () => { resetRowLimit(); if (kind.id === "pods" && nfilterIn.value.trim() && !nodeLabels.size) void loadNodeLabels(loadSeq); render(); };
-  lfilterIn.onblur = () => { if (lfilterIn.classList.contains("bad")) toast(t(lfilterIn.dataset.err ?? ""), "err"); };
-  nfilterIn.onblur = () => { if (nfilterIn.classList.contains("bad")) toast(t(nfilterIn.dataset.err ?? ""), "err"); };
+  // На 20 тыс. объектов фильтр и сортировка заметны: не перестраиваем таблицу на каждую букву,
+  // ждём паузы в наборе (как поиск видов). По blur — сразу, чтобы ошибка селектора была видна.
+  let filterTimer = 0;
+  const renderSoon = () => {
+    clearTimeout(filterTimer);
+    filterTimer = window.setTimeout(() => { filterTimer = 0; render(); }, 150);
+  };
+  const renderNow = () => { clearTimeout(filterTimer); filterTimer = 0; render(); };
+  filterIn.oninput = () => { resetRowLimit(); renderSoon(); };
+  lfilterIn.oninput = () => { resetRowLimit(); renderSoon(); };
+  nfilterIn.oninput = () => { resetRowLimit(); if (kind.id === "pods" && nfilterIn.value.trim() && !nodeLabels.size) void loadNodeLabels(loadSeq); renderSoon(); };
+  lfilterIn.onblur = () => { renderNow(); if (lfilterIn.classList.contains("bad")) toast(t(lfilterIn.dataset.err ?? ""), "err"); };
+  nfilterIn.onblur = () => { renderNow(); if (nfilterIn.classList.contains("bad")) toast(t(nfilterIn.dataset.err ?? ""), "err"); };
 
   // ----- drawer -----
 
@@ -1521,6 +1657,12 @@ export function mountK8s(root: HTMLElement) {
     const objNs: string = o.metadata.namespace ?? "";
     $(".obj-title").textContent = `${kind.label.replace(/s$/, "")} ${objNs ? objNs + "/" : ""}${o.metadata.name}`;
 
+    if (kind.source === "scaling") {
+      $(".drawer-tabs").innerHTML = "";
+      $(".drawer-actions").innerHTML = "";
+      drawerBody.innerHTML = '<div class="hist-detail"><p>' + esc(o.usage) + '</p><p>' + esc(o.message) + '</p></div>';
+      return;
+    }
     if (kind.source === "issues" || kind.source === "checks") {
       const d: Issue & Finding = o.d;
       $(".obj-title").textContent = `${OBJ_KIND[d.kind] ?? d.kind} ${d.namespace ? d.namespace + "/" : ""}${d.name}`;
@@ -1603,6 +1745,9 @@ export function mountK8s(root: HTMLElement) {
     if (kind.id === "applications" && !ro) {
       act("Refresh", () => argo(o, "refresh"));
       act("Sync", () => argo(o, "sync"));
+    }
+    if (kind.externalSecretKind === "ExternalSecret" && !ro) {
+      act(t("Синхронизировать сейчас"), () => forceSyncExternalSecret(o), "primary");
     }
     if (kind.source === "helm") {
       if (!ro) {
@@ -1918,6 +2063,19 @@ export function mountK8s(root: HTMLElement) {
     }</tbody></table></div>`;
   }
 
+  async function forceSyncExternalSecret(o: Obj) {
+    if (!ctx || kind.externalSecretKind !== "ExternalSecret" || isReadonly()) return;
+    try {
+      await invoke("k8s_external_secret_sync", {
+        ctx: ref(), kind: kind.id, namespace: o.metadata.namespace, name: o.metadata.name
+      });
+      toast(`${t("Синхронизация запущена")}: ${o.metadata.name}`);
+      refresh();
+    } catch (e) {
+      toast(String(e), "err");
+    }
+  }
+
   async function argo(o: Obj, action: "refresh" | "sync") {
     if (action === "sync" && (await ask("Argo CD sync", `Синхронизировать ${o.metadata.name} (${ctx!.context})? Будет применено состояние из ${argoSrc(o).repoURL ?? "репозитория"}.`, { ok: "Sync" })) === null) return;
     invoke("k8s_argo_action", { ctx: ref(), namespace: o.metadata.namespace, name: o.metadata.name, action })
@@ -2033,6 +2191,7 @@ export function mountK8s(root: HTMLElement) {
         <input class="lf" placeholder="фильтр…" spellcheck="false" />
         <span class="spacer"></span>
         <span class="lstate muted"></span>
+        <button class="ghost" data-l="stream" title="Остановить получение логов">Остановить</button>
         <button class="ghost" data-l="save" title="Сохранить показанные строки в файл">${icon("folderOpen", 14)} В файл</button>
         <button class="ghost" data-l="ai" title="Отправить выделение (или последние 150 строк) в AI-панель">⇢ в AI</button>
         <button class="ghost" data-l="clear">Очистить</button>
@@ -2060,12 +2219,23 @@ export function mountK8s(root: HTMLElement) {
     const ro = new ResizeObserver(safeFit);
     ro.observe(q(".logs-term"));
 
-    const id = `log${Date.now()}`;
+    let id = `log${Date.now()}`;
     let unlisten: UnlistenFn[] = [];
     const state = q(".lstate");
     const view = new LogView(term);
     const hist = mountHist(view, safeFit);
     const stop = () => { invoke("k8s_logs_stop", { id }); unlisten.forEach((u) => u()); unlisten = []; };
+    let streaming = true;
+    let generation = 0;
+    const streamButton = q<HTMLButtonElement>("[data-l=stream]");
+    const pause = () => {
+      streaming = false;
+      generation++;
+      stop();
+      state.textContent = "остановлено";
+      streamButton.textContent = "Продолжить";
+      streamButton.title = "Снова получать логи";
+    };
     let ft = 0;
     q<HTMLInputElement>(".lf").oninput = () => { clearTimeout(ft); ft = window.setTimeout(() => { view.setFilter(q<HTMLInputElement>(".lf").value); hist.draw(); }, 150); };
     q<HTMLInputElement>(".lh").onchange = () => {
@@ -2077,11 +2247,13 @@ export function mountK8s(root: HTMLElement) {
     };
 
     const start = async () => {
+      const current = ++generation;
       stop();
+      const streamId = id = `log${Date.now()}-${current}`;
       view.clear();
       state.textContent = "подключение…";
-      unlisten = [
-        await listen<string[]>(`k8s-log-${id}`, (e) => {
+      const us = [
+        await listen<string[]>(k8sLog(streamId), (e) => {
           // метки времени просим всегда — на них держится график; в строках их видно по галочке «время»
           const withTs = q<HTMLInputElement>(".lts").checked;
           view.add(e.payload.map((raw) => {
@@ -2091,19 +2263,29 @@ export function mountK8s(root: HTMLElement) {
           state.textContent = "● live";
           hist.schedule();
         }),
-        await listen<string | null>(`k8s-log-end-${id}`, (e) => { state.textContent = e.payload ? `ошибка: ${e.payload}` : "поток завершён"; hist.draw(); }),
+        await listen<string | null>(k8sLogEnd(streamId), (e) => { if (current === generation && streaming) state.textContent = e.payload ? `ошибка: ${e.payload}` : "поток завершён"; hist.draw(); }),
       ];
+      // the drawer was closed while the listeners were being registered: they would outlive it
+      if (gone || !streaming || current !== generation) { us.forEach((u) => u()); return; }
+      unlisten = us;
       try {
-        await invoke("k8s_logs_start", { ctx: ref(), id, req: {
+        await invoke("k8s_logs_start", { ctx: ref(), id: streamId, req: {
           namespace: o.metadata.namespace, pod: o.metadata.name, container: q<HTMLSelectElement>(".lc").value,
           tail: Number(q<HTMLSelectElement>(".lt").value), previous: q<HTMLInputElement>(".lp").checked,
           timestamps: true } });
       } catch (e) {
-        state.textContent = "";
-        term.write(`\x1b[31m${String(e)}\x1b[0m\n`);
+        if (streaming && current === generation && !gone) {
+          state.textContent = "";
+          term.write(`\x1b[31m${String(e)}\x1b[0m\n`);
+        }
       }
+      if (gone || !streaming || current !== generation) invoke("k8s_logs_stop", { id: streamId });
     };
-    [".lc", ".lt", ".lp", ".lts"].forEach((s) => q(s).addEventListener("change", start));
+    [".lc", ".lt", ".lp", ".lts"].forEach((s) => q(s).addEventListener("change", () => { if (streaming) void start(); }));
+    streamButton.onclick = () => {
+      if (streaming) pause();
+      else { streaming = true; streamButton.textContent = "Остановить"; streamButton.title = "Остановить получение логов"; void start(); }
+    };
     q<HTMLElement>("[data-l=clear]").onclick = () => view.clear();
     q<HTMLElement>("[data-l=ai]").onclick = () => {
       const text = view.tail();
@@ -2137,6 +2319,7 @@ export function mountK8s(root: HTMLElement) {
         <input class="lf" placeholder="фильтр…" spellcheck="false" />
         <span class="spacer"></span>
         <span class="lstate muted"></span>
+        <button class="ghost" data-l="stream" title="Остановить получение логов">Остановить</button>
         <button class="ghost" data-l="save" title="Сохранить показанные строки в файл">${icon("folderOpen", 14)} В файл</button>
         <button class="ghost" data-l="ai" title="Отправить выделение (или последние 150 строк) в AI-панель">⇢ в AI</button>
         <button class="ghost" data-l="clear">Очистить</button>
@@ -2163,7 +2346,7 @@ export function mountK8s(root: HTMLElement) {
     const ro = new ResizeObserver(safeFit);
     ro.observe(q(".logs-term"));
 
-    const id = `wlog${Date.now()}`;
+    let id = `wlog${Date.now()}`;
     const view = new LogView(term);
     const state = q(".lstate"), podSel = q<HTMLSelectElement>(".lpod"), filter = q<HTMLInputElement>(".lf");
     let unlisten: UnlistenFn[] = [];
@@ -2171,22 +2354,35 @@ export function mountK8s(root: HTMLElement) {
     const short = (pod: string) => pod.startsWith(o.metadata.name + "-") ? pod.slice(o.metadata.name.length + 1) : pod;
     let width = 8;
     const stop = () => { invoke("k8s_logs_stop", { id }); unlisten.forEach((u) => u()); unlisten = []; };
+    let streaming = true;
+    let generation = 0;
+    const streamButton = q<HTMLButtonElement>("[data-l=stream]");
+    const pause = () => {
+      streaming = false;
+      generation++;
+      stop();
+      state.textContent = "остановлено";
+      streamButton.textContent = "Продолжить";
+      streamButton.title = "Снова получать логи";
+    };
     const applyFilter = () => view.setFilter(filter.value, podSel.value);
 
     const start = async () => {
+      const current = ++generation;
       stop();
+      const streamId = id = `wlog${Date.now()}-${current}`;
       view.clear();
       state.textContent = "ищу поды…";
       const showContainer = !q<HTMLSelectElement>(".lc").value && containers.length > 1;
-      unlisten = [
-        await listen<{ pod: string; container: string; line: string }[]>(`k8s-log-${id}`, (e) => {
+      const us = [
+        await listen<{ pod: string; container: string; line: string }[]>(k8sLog(streamId), (e) => {
           view.add(e.payload.map((l) => {
             const tag = showContainer ? `${short(l.pod)}/${l.container}` : short(l.pod);
             width = Math.max(width, tag.length);
             return { pod: l.pod, text: `\x1b[${podColor(l.pod)}m${tag.padEnd(width)}\x1b[0m \x1b[2m│\x1b[0m ${l.line}` };
           }));
         }),
-        await listen<string[]>(`k8s-log-pods-${id}`, (e) => {
+        await listen<string[]>(k8sLogPods(streamId), (e) => {
           const pods = e.payload;
           state.textContent = pods.length ? `● ${pods.length} ${pods.length === 1 ? "под" : pods.length < 5 ? "пода" : "подов"}` : "подов нет";
           state.title = pods.join("\n") + (pods.length > 40 ? "\n(логи читаются с первых 40)" : "");
@@ -2195,17 +2391,27 @@ export function mountK8s(root: HTMLElement) {
           podSel.value = pods.includes(cur) ? cur : "";
         }),
       ];
+      // the drawer was closed while the listeners were being registered: they would outlive it
+      if (gone || !streaming || current !== generation) { us.forEach((u) => u()); return; }
+      unlisten = us;
       try {
-        await invoke("k8s_logs_workload_start", { ctx: ref(), id, req: {
+        await invoke("k8s_logs_workload_start", { ctx: ref(), id: streamId, req: {
           kind: kind.id, namespace: o.metadata.namespace, name: o.metadata.name,
           container: q<HTMLSelectElement>(".lc").value || null, tail: Number(q<HTMLSelectElement>(".lt").value),
           timestamps: q<HTMLInputElement>(".lts").checked } });
       } catch (e) {
-        state.textContent = "";
-        term.write(`\x1b[31m${String(e)}\x1b[0m\n`);
+        if (streaming && current === generation && !gone) {
+          state.textContent = "";
+          term.write(`\x1b[31m${String(e)}\x1b[0m\n`);
+        }
       }
+      if (gone || !streaming || current !== generation) invoke("k8s_logs_stop", { id: streamId });
     };
-    [".lc", ".lt", ".lts"].forEach((sel) => q(sel).addEventListener("change", start));
+    [".lc", ".lt", ".lts"].forEach((sel) => q(sel).addEventListener("change", () => { if (streaming) void start(); }));
+    streamButton.onclick = () => {
+      if (streaming) pause();
+      else { streaming = true; streamButton.textContent = "Остановить"; streamButton.title = "Остановить получение логов"; void start(); }
+    };
     podSel.onchange = applyFilter;
     let ft = 0;
     filter.oninput = () => { clearTimeout(ft); ft = window.setTimeout(applyFilter, 150); };
@@ -2379,8 +2585,9 @@ export function mountK8s(root: HTMLElement) {
     } catch (err) { dform.querySelector<HTMLElement>(".form-err")!.textContent = String(err); }
   });
 
-  getCurrentWebview().onDragDropEvent(async (e) => {
-    if (root.hidden) return;
+  let dropOff: UnlistenFn | null = null;
+  void getCurrentWebview().onDragDropEvent(async (e) => {
+    if (unmounted || root.hidden) return;
     root.classList.toggle("dragover", e.payload.type === "over" || e.payload.type === "enter");
     if (e.payload.type !== "drop") return;
     root.classList.remove("dragover");
@@ -2392,6 +2599,9 @@ export function mountK8s(root: HTMLElement) {
       } catch (err) { toast(`${path.split("/").pop()}: ${err}`, "err"); }
     }
     loadContexts();
+  }).then((u) => {
+    if (unmounted) u();
+    else dropOff = u;
   });
 
   // ----- toolbar / timers -----
@@ -2431,14 +2641,14 @@ export function mountK8s(root: HTMLElement) {
   autoCb.onchange = () => { store.set("auto", autoCb.checked ? "1" : "0"); startWatch(); };
 
   // Helm has no watch API: poll it; metrics are sampled by metrics-server every ~15 s anyway
-  setInterval(() => {
+  const helmTimer = setInterval(() => {
     if (!root.hidden && autoCb.checked && !document.hidden && kind.source) refresh();
   }, 30000);
   // only while the view is open: an unreachable cluster shouldn't be hammered in the background
   // nodes: every 5 s (live view); pods: every 15 s
   let metricTick = 0;
-  setInterval(() => { if (!document.hidden && !root.hidden && (kind.id === "nodes" || ++metricTick % 3 === 0)) loadMetrics(); }, 5000);
-  window.addEventListener("view-shown", (e) => {
+  const metricsTimer = setInterval(() => { if (!document.hidden && !root.hidden && (kind.id === "nodes" || ++metricTick % 3 === 0)) loadMetrics(); }, 5000);
+  life.on(window, "view-shown", (e) => {
     // leaving the view: stop the live watch (it resumes on return), no reconnect loop in the background
     if ((e as CustomEvent).detail !== "k8s") { closeLabelPick(); stopWatch(); return; }
     loadContexts();
@@ -2447,7 +2657,7 @@ export function mountK8s(root: HTMLElement) {
     loadMetrics();
   });
 
-  registerProvider(() => {
+  const unregister = registerProvider(() => {
     const go = () => window.dispatchEvent(new CustomEvent("show-view", { detail: "k8s" }));
     const visible = contexts.filter((c) => !prefs.hidden.includes(ctxKey(c)));
     return [
@@ -2457,9 +2667,21 @@ export function mountK8s(root: HTMLElement) {
     ];
   });
 
-  window.addEventListener("settings-changed", () => loadContexts());
+  life.on(window, "settings-changed", () => loadContexts());
 
   renderKinds();
   render();
   loadContexts();
+  return () => {
+    unmounted = true;
+    dropOff?.();
+    dropOff = null;
+    life.dispose();
+    clearInterval(helmTimer);
+    clearInterval(metricsTimer);
+    clearTimeout(filterTimer);
+    closeDrawer(); // the open log stream and its terminal go with the section
+    stopWatch();
+    unregister();
+  };
 }

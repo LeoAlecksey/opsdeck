@@ -3,8 +3,9 @@
  * Settings → Local AI). Answers stream in; commands in ``` blocks get «В терминал» (inserted into the
  * active pane without Enter — nothing runs by itself) and «Копировать».
  */
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./ipc";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { aiChat, aiChatDone } from "./events";
 import { ask, esc, toast } from "./ui";
 import { t } from "../i18n";
 import { uid } from "./winid";
@@ -34,6 +35,40 @@ function inline(s: string): string {
   return esc(s).replace(/`([^`\n]+)`/g, "<code>$1</code>").replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>").replace(/\n/g, "<br>");
 }
 
+/**
+ * Пиксельная ракета на время, пока локальный ИИ думает: рисуется теми же квадратами, что и
+ * остальной интерфейс, и летит только тогда, когда ответ ещё не начался. Анимация — CSS,
+ * поэтому она не занимает поток и не тратит батарею на кадры, пока панель скрыта.
+ */
+function rocket(): string {
+  const label = esc(t("думаю…"));
+  return `<div class="ai-rocket" role="status" aria-label="${label}">
+  <span class="ai-rocket-track" aria-hidden="true">
+    <svg class="ai-rocket-ship" viewBox="0 0 16 16" width="32" height="32" shape-rendering="crispEdges">
+      <g class="ai-rocket-flame"><rect x="6" y="9" width="4" height="2" class="rf1"/><rect x="7" y="11" width="2" height="2" class="rf2"/></g>
+      <rect x="7" y="1" width="2" height="2" class="rn"/>
+      <rect x="6" y="3" width="4" height="6" class="rb"/>
+      <rect x="7" y="4" width="2" height="2" class="rw"/>
+      <rect x="4" y="7" width="2" height="3" class="rf"/>
+      <rect x="10" y="7" width="2" height="3" class="rf"/>
+      <rect x="6" y="9" width="1" height="1" class="rs"/>
+      <rect x="9" y="9" width="1" height="1" class="rs"/>
+    </svg>
+  </span>
+  <span class="muted ai-rocket-text">${label}</span>
+</div>`;
+}
+
+/** Вспышка на месте ракеты: короткая, без картинок и без цикла — ответ начинается сразу после неё. */
+const BOOM = `<div class="ai-boom" aria-hidden="true">
+  <svg viewBox="0 0 16 16" width="40" height="40" shape-rendering="crispEdges">
+    <rect x="7" y="0" width="2" height="2" class="bx"/><rect x="7" y="14" width="2" height="2" class="bx"/>
+    <rect x="0" y="7" width="2" height="2" class="bx"/><rect x="14" y="7" width="2" height="2" class="bx"/>
+    <rect x="2" y="2" width="2" height="2" class="bo"/><rect x="12" y="2" width="2" height="2" class="bo"/>
+    <rect x="2" y="12" width="2" height="2" class="bo"/><rect x="12" y="12" width="2" height="2" class="bo"/>
+    <rect x="6" y="4" width="4" height="8" class="bc"/><rect x="4" y="6" width="8" height="4" class="bc"/>
+  </svg>
+</div>`;
 
 /** Что вкладка чата знает о своей привязке (#97): к вкладке терминала или к серверу из списка SSH. */
 export type ChatTarget = { tab?: string; server?: { key: string; name: string } };
@@ -239,7 +274,7 @@ export class LocalChat {
     const log = document.createElement("div");
     log.className = "ai-chat-log";
     log.hidden = true;
-    log.innerHTML = `<p class="muted ai-chat-hello">Локальный ИИ OpsDeck: спросите про команды, ошибки, конфиги. Ответ генерируется на этом компьютере (или на вашем ИИ-сервере из ⚙ Настройки). Команды из ответа вставляются в терминал кнопкой — сами не выполняются.</p>`;
+    log.innerHTML = `<p class="muted ai-chat-hello">Локальный ИИ OpsDeck: спросите про команды, ошибки, конфиги. Ответ генерируется на этом компьютере (или на внешнем ИИ-сервере, если он включён в ⚙ Настройки). Команды из ответа вставляются в терминал кнопкой — сами не выполняются.</p>`;
     this.logs.appendChild(log);
     const btn = document.createElement("div");
     btn.className = "ai-ctab";
@@ -444,8 +479,8 @@ export class LocalChat {
       const finish = (un: UnlistenFn[]) => { un.forEach((u) => u()); this.busy = null; };
       (async () => {
         const un: UnlistenFn[] = [
-          await listen<{ text: string }>(`ai-chat-${id}`, (e) => { answer += e.payload.text; }),
-          await listen<{ error: string | null }>(`ai-chat-done-${id}`, (e) => {
+          await listen<{ text: string }>(aiChat(id), (e) => { answer += e.payload.text; }),
+          await listen<{ error: string | null }>(aiChatDone(id), (e) => {
             finish(un);
             if (e.payload.error) reject(new Error(e.payload.error));
             else resolve(answer);
@@ -540,18 +575,37 @@ export class LocalChat {
     this.render(this.bubble("user", tab), q);
     const out = this.bubble("assistant", tab);
     out.classList.add("pending");
-    out.innerHTML = `<span class="muted">${esc(t("думаю…"))}</span>`;
+    out.innerHTML = rocket();
+    tab.log.scrollTop = tab.log.scrollHeight;
     const id = uid("chat");
     let answer = "";
+    let started = false;
+    let boomTimer = 0;
+    const show = () => this.render(out, answer);
+    // ответ пошёл: ракета долетает и взрывается, текст появляется из вспышки
+    const burst = () => {
+      out.classList.remove("pending");
+      out.classList.add("boomed");
+      out.innerHTML = BOOM;
+      boomTimer = window.setTimeout(() => { boomTimer = 0; show(); }, 260);
+    };
     const un = [
-      await listen<{ text: string }>(`ai-chat-${id}`, (e) => { answer += e.payload.text; out.classList.remove("pending"); this.render(out, answer); }),
-      await listen<{ error: string | null; elapsed_ms: number }>(`ai-chat-done-${id}`, (e) => {
+      await listen<{ text: string }>(aiChat(id), (e) => {
+        answer += e.payload.text;
+        if (!started) { started = true; burst(); }
+        else if (!boomTimer) show();
+      }),
+      await listen<{ error: string | null; elapsed_ms: number }>(aiChatDone(id), (e) => {
         out.classList.remove("pending");
         if (e.payload.error) {
+          if (boomTimer) { clearTimeout(boomTimer); boomTimer = 0; }
           out.classList.add("error");
           out.innerHTML = `<div class="ai-text err">${esc(t(e.payload.error))}</div>`;
         } else if (!answer) {
+          if (boomTimer) { clearTimeout(boomTimer); boomTimer = 0; }
           out.innerHTML = `<span class="muted">${esc(t("остановлено"))}</span>`;
+        } else if (!boomTimer) {
+          show();
         }
         if (answer) this.push(tab, { role: "assistant", content: answer });
         this.finish();

@@ -1,6 +1,6 @@
 [package]
 name = "opsdeck"
-version = "0.9.7"
+version = "0.9.8"
 edition = "2021"
 description = "Desktop cockpit for DevOps engineers (Tauri backend)"
 license = "MIT"
@@ -34,12 +34,14 @@ tauri-plugin-updater = "2"
 tauri-plugin-dialog = "2"
 sysinfo = "0.37"
 netstat2 = "0.11"
-strip-ansi-escapes = "0.2"
 tauri-plugin-log = "2"
 log = "0.4"
 dirs = "6"
 # already in the tree (jsonpath-rust); used directly for the project-wide search in the IDE
 regex = "1"
+# terminal parser for the session log: its state must survive a read boundary, otherwise a split
+# escape sequence lands in the log as garbage
+vte = { version = "0.14", default-features = false }
 keepass = "0.15"
 # Passbolt: OpenPGP (rPGP, pure Rust, no system GnuPG) and the RNG version it takes
 pgp = "0.21"
@@ -55,7 +57,8 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 webpki-roots = "1"
 mysql_async = { version = "0.37", default-features = false, features = ["default-rustls-ring"] }
 redis = { version = "1", default-features = false, features = ["tokio-rustls-comp", "tls-rustls-insecure", "tls-rustls-webpki-roots"] }
-mongodb = { version = "3", default-features = false, features = ["compat-3-0-0", "rustls-tls", "dns-resolver"] }
+# 3.11 requires Rust 1.94.1 and enables a second Rustls provider (aws-lc).
+mongodb = { version = "=3.9.1", default-features = false, features = ["compat-3-0-0", "rustls-tls", "dns-resolver"] }
 json5 = "1"
 # local AI: unpack the llama.cpp engine, verify downloads
 tar = "0.4"
@@ -75,6 +78,8 @@ objc2-app-kit = { version = "0.3", features = ["NSView"] }
 objc2-foundation = { version = "0.3", features = ["NSGeometry"] }
 
 [dev-dependencies]
+# мок-приложение для тестов плагина журнала (ротация файлов)
+tauri = { version = "2", features = ["test"] }
 # TOTP codes for the live tests of the Passbolt integration (tests/passbolt)
 hmac = "0.12"
 sha1 = "0.10"
@@ -87,3 +92,11 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# Релиз: одна единица кодогенерации и тонкий LTO — меньше кода из зависимостей и чуть быстрее
+# работа. panic = "abort" не включаем: панику в фоновом потоке (чтение pty, опрос сети) diag
+# записывает в журнал, а приложение продолжает работать; с abort оно умерло бы целиком. strip
+# не включаем ради тех же трейсов: без таблицы символов от них остаются адреса.
+[profile.release]
+codegen-units = 1
+lto = "thin"

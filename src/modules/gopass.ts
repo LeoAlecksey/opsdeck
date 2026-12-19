@@ -1,8 +1,9 @@
 import { helpBtn } from "./help-btn";
 import { icon } from "./icons";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./ipc";
 import { esc, overlay, toast } from "./ui";
 import { registerProvider } from "./palette";
+import { newLife } from "./life";
 
 /** gopass — только чтение, как Passbolt: список путей, копирование логина и пароля, выбор записи
  *  для SSH, баз, MikroTik и веб-панелей. Расшифровывает gpg-agent: пароль ключа спросит его окно. */
@@ -83,6 +84,7 @@ registerProvider(async () => {
 });
 
 export function mountGopass(root: HTMLElement) {
+  const life = newLife();
   root.innerHTML = `<div class="page kp"><div class="kp-body"></div></div>`;
   const body = root.querySelector<HTMLElement>(".kp-body")!;
 
@@ -139,6 +141,7 @@ export function mountGopass(root: HTMLElement) {
     e.preventDefault();
     invoke("open_external", { url: a.href }).catch(() => {});
   });
-  window.addEventListener("view-shown", (e) => { if ((e as CustomEvent).detail === "gopass") render(); });
+  life.on(window, "view-shown", (e) => { if ((e as CustomEvent).detail === "gopass") render(); });
   render();
+  return () => life.dispose();
 }

@@ -1,7 +1,8 @@
 import { currentTheme } from "./themes";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./ipc";
 import { t } from "../i18n";
 import { listen, EventCallback, UnlistenFn } from "@tauri-apps/api/event";
+import { ptyData, ptyExit } from "./events";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SerializeAddon } from "@xterm/addon-serialize";
@@ -236,14 +237,14 @@ export class PtyTerminal {
 
   /** Подписки на вывод и конец процесса — одни и те же и для новой сессии, и для принятой. */
   private async subscribe() {
-    await this.listen<string>(`pty-data-${this.id}`, (e) => {
+    await this.listen<string>(ptyData(this.id), (e) => {
       const data = b64(e.payload);
       this.term.write(this.outHl.feed(data, this.hl.output), () => {
         // The reader pauses at a byte budget until xterm has parsed this chunk.
         invoke("pty_ack", { id: this.id, bytes: data.length }).catch(() => {});
       });
     });
-    await this.listen(`pty-exit-${this.id}`, () => {
+    await this.listen(ptyExit(this.id), () => {
       this.term.write(`\r\n\x1b[2m[${t("процесс завершён")}]\x1b[0m\r\n`);
       this.onExit?.();
     });

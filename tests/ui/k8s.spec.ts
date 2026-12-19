@@ -226,4 +226,91 @@ test.describe("kubernetes", () => {
     await page.locator("[data-act=shell]").click();
     await app.called("k8s_shell_config");
   });
+
+  test("Autoscaling reports unassigned pods alongside HPA limits", async ({ page }) => {
+    await page.evaluate(() => {
+      (window as any).__DEMO_OVERRIDES.k8s_list = ({ kind }: any) => {
+        if (kind === "pods") return [{ metadata: { name: "waiting", namespace: "shop" },
+          status: { phase: "Pending", conditions: [{ type: "PodScheduled", status: "False", message: "Insufficient cpu" }] } }];
+        if (kind === "horizontalpodautoscalers") return [{ metadata: { name: "web", namespace: "shop" },
+          spec: { maxReplicas: 5 }, status: { currentReplicas: 5 } }];
+        return [];
+      };
+    });
+    await page.locator(".kind-item[data-kind=scaling]").click();
+    await expect(rows(page)).toHaveCount(2);
+    await expect(rows(page).first()).toContainText("Insufficient cpu");
+    await expect(rows(page).last()).toContainText("Лимит достигнут");
+    await expect(rows(page).last()).toContainText("5 / 5");
+  });
+
+  test("External Secrets resources show readiness and support a guarded manual sync", async ({ app, page }) => {
+    const externalSecretId = "crd:external-secrets.io/v1/externalsecrets/ExternalSecret/true";
+    const clusterExternalSecretId = "crd:external-secrets.io/v1/clusterexternalsecrets/ClusterExternalSecret/false";
+    const externalSecret = {
+      apiVersion: "external-secrets.io/v1",
+      kind: "ExternalSecret",
+      metadata: { name: "payments", namespace: "shop", uid: "external-secret-1", resourceVersion: "1", creationTimestamp: new Date().toISOString() },
+      spec: { target: { name: "payments-config" }, secretStoreRef: { kind: "ClusterSecretStore", name: "aws-prod" } },
+      status: { refreshTime: new Date().toISOString(), conditions: [{ type: "Ready", status: "False", reason: "SecretSyncedError", message: "provider request failed" }] }
+    };
+    const clusterExternalSecret = {
+      apiVersion: "external-secrets.io/v1",
+      kind: "ClusterExternalSecret",
+      metadata: { name: "shared-config", uid: "cluster-external-secret-1", resourceVersion: "1", creationTimestamp: new Date().toISOString() },
+      spec: { externalSecretName: "shared-config" },
+      status: { provisionedNamespaces: ["shop"], conditions: [{ type: "PartiallyReady", status: "True", message: "one namespace failed" }] }
+    };
+    await page.evaluate(({ externalSecretId, clusterExternalSecretId, externalSecret, clusterExternalSecret }) => {
+      const o = (window as any).__DEMO_OVERRIDES;
+      o.k8s_crds = () => [
+        { id: externalSecretId, group: "external-secrets.io", version: "v1", kind: "ExternalSecret", plural: "externalsecrets", namespaced: true, columns: [] },
+        { id: "crd:external-secrets.io/v1/clusterexternalsecrets/ClusterExternalSecret/false", group: "external-secrets.io", version: "v1", kind: "ClusterExternalSecret", plural: "clusterexternalsecrets", namespaced: false, columns: [] },
+        { id: "crd:external-secrets.io/v1/secretstores/SecretStore/true", group: "external-secrets.io", version: "v1", kind: "SecretStore", plural: "secretstores", namespaced: true, columns: [] },
+        { id: "crd:external-secrets.io/v1/clustersecretstores/ClusterSecretStore/false", group: "external-secrets.io", version: "v1", kind: "ClusterSecretStore", plural: "clustersecretstores", namespaced: false, columns: [] }
+      ];
+      o.k8s_list = (a: any) => a.kind === externalSecretId ? [externalSecret]
+        : a.kind === clusterExternalSecretId ? [clusterExternalSecret] : undefined;
+      o.k8s_watch_start = (a: any) => {
+        const items = a.kind === externalSecretId ? [externalSecret]
+          : a.kind === clusterExternalSecretId ? [clusterExternalSecret]
+          : a.kind.endsWith("/SecretStore/true") ? [{ metadata: { name: "store", namespace: "shop" },
+            status: { conditions: [{ type: "Initialized", status: "True" }] } }] : [];
+        setTimeout(() => (window as any).__demoEmit(`k8s-watch-${a.id}`, { type: "reset", items }), 30);
+        return null;
+      };
+    }, { externalSecretId, clusterExternalSecretId, externalSecret, clusterExternalSecret });
+
+    await ctxItem(page, "stage").click();
+    await page.locator(".kind-list .kind-item", { hasText: /^ExternalSecret$/ }).click();
+    await expect(rows(page)).toHaveCount(1);
+    await expect(rows(page).first()).toContainText("SecretSyncedError");
+    await expect(rows(page).first()).toContainText("payments-config");
+    await rows(page).first().click();
+    const sync = page.locator(".drawer-actions button", { hasText: "Синхронизировать сейчас" });
+    await expect(sync).toBeVisible();
+    await sync.click();
+    const call = await app.called("k8s_external_secret_sync");
+    expect(call.args).toMatchObject({
+      kind: externalSecretId,
+      namespace: "shop",
+      name: "payments",
+      ctx: { context: "stage" }
+    });
+
+    await page.locator(".kind-list .kind-item", { hasText: /^ClusterExternalSecret$/ }).click();
+    await expect(rows(page)).toHaveCount(1);
+    await expect(rows(page).first()).toContainText("Частично готово");
+    await expect(page.getByRole("columnheader", { name: "Синхронизированные namespaces" })).toBeVisible();
+    await page.locator(".kind-list .kind-item", { hasText: /^SecretStore$/ }).click();
+    await expect(rows(page).first()).toContainText("Неизвестно");
+
+    await ctxItem(page, "prod-eu").click();
+    await page.locator(".kind-list .kind-item", { hasText: /^ExternalSecret$/ }).click();
+    await expect(rows(page)).toHaveCount(1);
+    await rows(page).first().click();
+    await expect(page.locator(".drawer-actions button", { hasText: "Синхронизировать сейчас" })).toHaveCount(0);
+  });
+
+
 });
