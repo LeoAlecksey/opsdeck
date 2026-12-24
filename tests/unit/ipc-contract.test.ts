@@ -15,12 +15,18 @@ function files(dir: string, ext: string): string[] {
   );
 }
 
-function rustCommands(): Set<string> {
-  // the attribute may be followed by a comment before the signature (clip_read explains itself)
-  const command = /#\[tauri::command[^\]]*\](?:\s|\/\/[^\n]*)*(?:pub\s+)?(?:async\s+)?fn\s+([a-z0-9_]+)/g;
+// The attribute may be followed by comments before the signature (clip_read explains itself).
+// Each repeated line ends with `\r?\n`, so the alternatives cannot overlap and backtrack.
+const COMMAND_RE = /#\[tauri::command[^\]]*\](?:[ \t]*(?:\/\/[^\r\n]*)?\r?\n)*[ \t]*(?:pub\s+)?(?:async\s+)?fn\s+([a-z0-9_]+)/g;
+
+function rustCommands(src: string): Set<string> {
+  return new Set([...src.matchAll(COMMAND_RE)].map((m) => m[1]));
+}
+
+function rustCommandNames(): Set<string> {
   const found = new Set<string>();
   for (const file of files(root("src-tauri/src"), ".rs")) {
-    for (const m of readFileSync(file, "utf8").matchAll(command)) found.add(m[1]);
+    for (const name of rustCommands(readFileSync(file, "utf8"))) found.add(name);
   }
   return found;
 }
@@ -87,13 +93,19 @@ function rawEventLiterals(): string[] {
 }
 
 describe("IPC command contract", () => {
-  const commands = rustCommands();
+  const commands = rustCommandNames();
   const registered = registeredCommands();
   const invoked = invokedCommands();
 
   it("finds both sides (a broken pattern must not make the check pass)", () => {
     expect(commands.size).toBeGreaterThan(200);
     expect(invoked.size).toBeGreaterThan(200);
+  });
+
+  it("parses commands behind comments and CRLF line endings", () => {
+    const src = "#[tauri::command]\r\n// first\r\n// second\r\npub async fn foo() {}\n" +
+      "#[tauri::command(rename_all = \"snake_case\")]\n\npub fn bar() {}\n";
+    expect([...rustCommands(src)]).toEqual(["foo", "bar"]);
   });
 
   it("every command the UI invokes is registered in the backend", () => {
