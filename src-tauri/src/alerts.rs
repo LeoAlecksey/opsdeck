@@ -28,6 +28,10 @@ use tokio::sync::oneshot;
 const CONFIG_FILE: &str = "alerts-config.json";
 const DATA_FILE: &str = "alerts.json";
 const HISTORY_CAP: usize = 1000;
+/// Limit of the local analyzer POST body; it is enforced before parsing and in the router.
+const INGEST_BODY_MAX: usize = 2 * 1024 * 1024;
+/// A local analyzer batch larger than this is a runaway script or abuse, not a real burst.
+const INGEST_ITEMS_MAX: usize = 2000;
 
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
@@ -944,6 +948,21 @@ pub fn alerts_sources() -> Vec<String> {
 
 // ---------- push from local analyzers (127.0.0.1 only) ----------
 
+/// Parse an analyzer POST body: validate its size first and bound the number of items after parsing.
+fn parse_ingest_body(body: &[u8]) -> Result<Value, String> {
+    if body.len() > INGEST_BODY_MAX {
+        return Err(format!("payload too large: {} bytes (max {INGEST_BODY_MAX})", body.len()));
+    }
+    let mut de = serde_json::Deserializer::from_slice(body);
+    let value = Value::deserialize(&mut de).map_err(|e| format!("invalid JSON: {e}"))?;
+    de.end().map_err(|e| format!("invalid JSON: {e}"))?;
+    let count = items_of(&value).len();
+    if count > INGEST_ITEMS_MAX {
+        return Err(format!("too many items: {count} (max {INGEST_ITEMS_MAX})"));
+    }
+    Ok(value)
+}
+
 /// POST /api/v1/findings or /api/v1/alerts with `Authorization: Bearer <AI connector token>`.
 async fn ingest(
     axum::extract::State(app): axum::extract::State<AppHandle>,
@@ -969,9 +988,12 @@ async fn ingest(
     let Some(source) = source else {
         return (StatusCode::UNAUTHORIZED, "unknown token: create an «AI / анализатор» connector in OpsDeck and use its token\n".into());
     };
-    let v: Value = match serde_json::from_slice(&body) {
+    let v = match parse_ingest_body(&body) {
         Ok(v) => v,
-        Err(e) => return (StatusCode::BAD_REQUEST, format!("invalid JSON: {e}\n")),
+        Err(e) => {
+            let code = if body.len() > INGEST_BODY_MAX { StatusCode::PAYLOAD_TOO_LARGE } else { StatusCode::BAD_REQUEST };
+            return (code, format!("{e}\n"));
+        }
     };
     let alerts: Vec<Alert> = items_of(&v).into_iter().filter_map(|x| parse_item(x, &source.name)).collect();
     if alerts.is_empty() {
@@ -988,7 +1010,7 @@ async fn run_ingest(app: AppHandle, port: u16, stop: oneshot::Receiver<()>) -> R
         .route("/api/v1/health", get(|| async { "ok\n" }))
         .route("/api/v1/findings", post(ingest))
         .route("/api/v1/alerts", post(ingest))
-        .layer(axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024))
+        .layer(axum::extract::DefaultBodyLimit::max(INGEST_BODY_MAX))
         .with_state(app);
     // loopback only: nothing from the network can reach it
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
@@ -1297,6 +1319,22 @@ mod tests {
         assert_eq!(items_of(&json!({ "items": [1, 2, 3, 4] })).len(), 4);
         assert_eq!(items_of(&json!({ "title": "one" })).len(), 1);
         assert!(items_of(&json!("text")).is_empty());
+    }
+
+    #[test]
+    fn ingest_body_is_validated_and_bounded() {
+        let ok = parse_ingest_body(br#"[{"title":"Burst of 401","severity":"warning"}]"#).unwrap();
+        assert_eq!(items_of(&ok).len(), 1);
+        assert!(parse_ingest_body(b"{").unwrap_err().starts_with("invalid JSON"));
+        assert!(parse_ingest_body(b"{} trailing").unwrap_err().starts_with("invalid JSON"));
+        assert!(parse_ingest_body(&[b' '; INGEST_BODY_MAX + 1]).unwrap_err().starts_with("payload too large"));
+        let deep = format!("{}{}", "[".repeat(200), "]".repeat(200));
+        assert!(parse_ingest_body(deep.as_bytes()).unwrap_err().starts_with("invalid JSON"), "recursion depth is bounded");
+        let many = format!("[{}]", vec!["{}"; INGEST_ITEMS_MAX + 1].join(","));
+        assert!(many.len() < INGEST_BODY_MAX);
+        assert!(parse_ingest_body(many.as_bytes()).unwrap_err().starts_with("too many items"));
+        let at_limit = format!("[{}]", vec!["{}"; INGEST_ITEMS_MAX].join(","));
+        assert_eq!(items_of(&parse_ingest_body(at_limit.as_bytes()).unwrap()).len(), INGEST_ITEMS_MAX);
     }
 
     fn firing(fp: &str, received: &str) -> Alert {
