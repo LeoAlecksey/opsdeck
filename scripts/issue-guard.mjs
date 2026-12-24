@@ -140,8 +140,7 @@ export function eventText(event) {
   if (!issue || issue.pull_request) return [];
   if (event.comment) {
     if (event.comment.user?.login === "github-actions[bot]") return [];
-    const body = event.comment.body ?? "";
-    return body.includes(MARKER) ? [] : [body];
+    return [event.comment.body ?? ""];
   }
   return [issue.title ?? "", issue.body ?? ""];
 }
