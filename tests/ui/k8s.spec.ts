@@ -56,6 +56,54 @@ test.describe("kubernetes", () => {
     await expect.poll(active).toBe("Pods");
   });
 
+  // из отчёта: длинный YAML и детали не помещались на экран — высоту панели деталей можно менять (#157)
+  test("the details drawer height can be dragged, clamped, remembered and reset (#157)", async ({ app, page }) => {
+    const drawer = page.locator(".k8s-main .drawer");
+    const splitter = page.locator(".k8s-vsplit");
+    await expect(drawer).toBeHidden();
+    await expect(splitter).toBeHidden();
+    await rows(page).first().click();
+    await expect(drawer).toBeVisible();
+    await expect(splitter).toBeVisible();
+    await expect(splitter).toHaveAttribute("title", "Потяните, чтобы изменить высоту панели деталей");
+
+    const height = () => drawer.evaluate((el) => el.getBoundingClientRect().height);
+    const before = await height();
+    const box = (await splitter.boundingBox())!;
+    const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    // тянем вверх на 120 px — панель деталей становится выше
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x, y - 120, { steps: 5 });
+    await page.mouse.up();
+    const raised = await height();
+    expect(raised).toBeGreaterThan(before + 100);
+    expect(Number(await page.evaluate(() => localStorage.getItem("opsdeck.k8s.drawerH")))).toBe(Math.round(raised));
+
+    // слишком высоко не утянуть: сверху остаётся место для списка ресурсов
+    const box2 = (await splitter.boundingBox())!;
+    await page.mouse.move(box2.x + box2.width / 2, box2.y + box2.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box2.x + box2.width / 2, 10, { steps: 5 });
+    await page.mouse.up();
+    const maxed = await height();
+    expect(maxed).toBeLessThanOrEqual(900 - 160 + 1);
+    expect(maxed).toBeGreaterThan(raised);
+
+    // закрыли панель — разделитель исчез, открыли снова — высота на месте
+    await page.locator("[data-act=close-drawer]").click();
+    await expect(drawer).toBeHidden();
+    await expect(splitter).toBeHidden();
+    await rows(page).first().click();
+    await expect.poll(height).toBeCloseTo(maxed, 0);
+
+    // двойной клик возвращает высоту по умолчанию
+    const box3 = (await splitter.boundingBox())!;
+    await page.mouse.dblclick(box3.x + box3.width / 2, box3.y + box3.height / 2);
+    await expect.poll(height).toBeCloseTo(before, 0);
+    expect(await page.evaluate(() => localStorage.getItem("opsdeck.k8s.drawerH"))).toBe("");
+  });
+
   test("a context shows live pods with CPU/RAM", async ({ app, page }) => {
     const watch = await app.called("k8s_watch_start");
     expect(watch.args).toMatchObject({ kind: "pods", ctx: { context: "prod-eu" } });
@@ -312,5 +360,40 @@ test.describe("kubernetes", () => {
     await expect(page.locator(".drawer-actions button", { hasText: "Синхронизировать сейчас" })).toHaveCount(0);
   });
 
+  // перезапуск приложения с сохранённой высотой панели деталей (#157)
+  test.describe("saved drawer height", () => {
+    test.use({ demo: { lang: "auto" } });
+
+    test("is restored after a reload and stays within the visible area", async ({ app, page }) => {
+      const drawer = page.locator(".k8s-main .drawer");
+      const splitter = page.locator(".k8s-vsplit");
+      const height = () => drawer.evaluate((el) => el.getBoundingClientRect().height);
+      await rows(page).first().click();
+      await expect(drawer).toBeVisible();
+      const before = await height();
+      const box = (await splitter.boundingBox())!;
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width / 2, box.y - 90, { steps: 4 });
+      await page.mouse.up();
+      const raised = await height();
+      expect(raised).toBeGreaterThan(before + 70);
+      const saved = await page.evaluate(() => localStorage.getItem("opsdeck.k8s.drawerH"));
+
+      await page.reload();
+      await expect(page.locator("#sidebar button[data-view]:visible").first()).toBeVisible();
+      await app.view("k8s");
+      await ctxItem(page, "prod-eu").click();
+      await rows(page).first().click();
+      await expect(drawer).toBeVisible();
+      await expect.poll(height).toBeCloseTo(Number(saved), 0);
+
+      // маленькое окно: панель не вылезает за пределы и после возврата размера снова растёт
+      await page.setViewportSize({ width: 1000, height: 360 });
+      await expect.poll(height).toBeLessThanOrEqual(360 - 160 + 1);
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await expect.poll(height).toBeCloseTo(Number(saved), 0);
+    });
+  });
 
 });

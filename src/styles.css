@@ -382,7 +382,9 @@ td.warn { color: var(--warning); }
 td.bad { color: var(--danger); }
 td.muted { color: var(--muted); }
 
-.drawer { height: 46%; min-height: 200px; flex: none; display: flex; flex-direction: column;
+.k8s-vsplit { height: 5px; flex: none; cursor: row-resize; touch-action: none; background: var(--border); }
+.k8s-vsplit:hover, .k8s-vsplit.drag { background: var(--accent); }
+.drawer { height: 46%; min-height: 120px; max-height: calc(100% - 160px); flex: none; display: flex; flex-direction: column;
   border-top: 2px solid var(--border); background: var(--panel); }
 .drawer-head { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border-bottom: 1px solid var(--border); }
 .obj-title { max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -390,8 +392,22 @@ td.muted { color: var(--muted); }
 .dtab { background: transparent; border-color: transparent; color: var(--muted); }
 .dtab.active { color: var(--accent); border-color: var(--border); background: var(--panel-2); }
 .drawer-body { flex: 1; min-height: 0; display: flex; }
+.yaml-pane { position: relative; }
 .yaml-pane, .logs-pane { flex: 1; display: flex; flex-direction: column; min-width: 0; }
 textarea.yaml { flex: 1; border: 0; border-radius: 0; resize: none; background: var(--bg); tab-size: 2; }
+.yaml-edit { position: relative; flex: 1; min-height: 0; display: flex; background: var(--bg); }
+.yaml-edit textarea.yaml { position: relative; z-index: 1; min-width: 0; width: 100%; }
+.yaml-pane .yaml-edit textarea.yaml { background: transparent; }
+/* подсветка совпадений в YAML: прозрачный слой под текстом textarea, следующий за переносами и прокруткой */
+.yaml-marks { position: absolute; inset: 0; z-index: 0; overflow: hidden; pointer-events: none; color: transparent; }
+.yaml-marks pre { position: relative; margin: 0; min-height: 100%; box-sizing: border-box; padding: 8px 10px; border: 0 solid transparent;
+  font: 12.5px/1.5 "JetBrains Mono", "Fira Code", monospace; white-space: pre-wrap; overflow-wrap: break-word; tab-size: 2; color: transparent; }
+.yaml-marks mark { color: transparent; background: color-mix(in srgb, var(--warning) 35%, transparent); border-radius: 2px; }
+.yaml-marks mark.cur { background: color-mix(in srgb, var(--accent) 45%, transparent); }
+.yaml-find { position: absolute; top: 8px; right: 12px; z-index: 30; width: min(590px, calc(100% - 24px));
+  display: flex; flex-direction: column; gap: 5px; padding: 8px 10px; background: var(--panel);
+  border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 14px 38px rgba(0, 0, 0, .38); }
+.yaml-find[hidden] { display: none; }
 .yaml-actions, .logs-bar { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-top: 1px solid var(--border); }
 .logs-bar { border-top: 0; border-bottom: 1px solid var(--border); }
 .logs-bar label { display: flex; align-items: center; gap: 4px; font-size: 12px; }

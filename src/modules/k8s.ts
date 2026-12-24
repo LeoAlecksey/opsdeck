@@ -1,4 +1,7 @@
 import { scalingRows } from "./k8s-scaling";
+import { findMatches, replaceAllMatches, replaceMatch, stepMatch, type Match as FindRange } from "./yaml-find";
+import { clampDrawerHeight } from "./k8s-pane";
+import { storedKindId } from "./k8s-kind";
 import { helpBtn } from "./help-btn";
 import { icon } from "./icons";
 import { newLife } from "./life";
@@ -461,6 +464,7 @@ export function mountK8s(root: HTMLElement) {
         <span class="diag-note muted"></span>
       </div>
       <div class="table-wrap"><table class="res"><thead></thead><tbody></tbody></table></div>
+      <div class="k8s-vsplit" role="separator" aria-orientation="horizontal" title="Потяните, чтобы изменить высоту панели деталей" hidden></div>
       <div class="drawer" hidden>
         <div class="drawer-head">
           <strong class="obj-title"></strong>
@@ -523,7 +527,44 @@ export function mountK8s(root: HTMLElement) {
     if (!on) lastOk = Date.now();
     tbody.closest(".table-wrap")?.classList.toggle("stale", on);
   }
-  const drawer = $(".drawer"), drawerBody = $(".drawer-body"), countEl = $(".count"), autoCb = $<HTMLInputElement>(".auto-cb");
+  const drawer = $(".drawer"), drawerBody = $(".drawer-body"), splitter = $(".k8s-vsplit"), countEl = $(".count"), autoCb = $<HTMLInputElement>(".auto-cb");
+  let drawerWant = Number(store.get("drawerH"));
+  if (!Number.isFinite(drawerWant) || drawerWant <= 0) drawerWant = 0;
+  const applyDrawerHeight = () => {
+    if (!drawerWant) { drawer.style.height = ""; return; }
+    const avail = root.clientHeight;
+    if (avail <= 0) return; // раздел скрыт: применим высоту, когда он появится
+    drawer.style.height = `${clampDrawerHeight(drawerWant, avail)}px`;
+  };
+  applyDrawerHeight();
+  splitter.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const y0 = e.clientY, h0 = drawer.offsetHeight;
+    splitter.setPointerCapture(e.pointerId);
+    splitter.classList.add("drag");
+    const move = (ev: PointerEvent) => {
+      drawerWant = h0 + y0 - ev.clientY;
+      applyDrawerHeight();
+    };
+    const up = () => {
+      splitter.removeEventListener("pointermove", move);
+      splitter.removeEventListener("pointerup", up);
+      splitter.removeEventListener("pointercancel", up);
+      splitter.classList.remove("drag");
+      drawerWant = drawer.offsetHeight;
+      store.set("drawerH", String(drawerWant));
+    };
+    splitter.addEventListener("pointermove", move);
+    splitter.addEventListener("pointerup", up);
+    splitter.addEventListener("pointercancel", up);
+  });
+  splitter.addEventListener("dblclick", () => {
+    drawerWant = 0;
+    applyDrawerHeight();
+    store.set("drawerH", "");
+  });
+  life.on(window, "resize", () => { if (drawerWant) applyDrawerHeight(); });
   const prevRows = $<HTMLButtonElement>(".prev-rows"), nextRows = $<HTMLButtonElement>(".next-rows");
   const PAGE_SIZE = 200;
   let rowOffset = 0;
@@ -944,7 +985,8 @@ export function mountK8s(root: HTMLElement) {
   function selectKind(k: KindDef) {
     resetRowLimit();
     kind = k;
-    store.set("kind", k.id);
+    const saved = storedKindId(k, KINDS);
+    if (saved) store.set("kind", saved);
     sortCol = 0; sortDir = 1;
     closeDrawer();
     items = [];
@@ -1643,6 +1685,7 @@ export function mountK8s(root: HTMLElement) {
     drawerCleanup?.();
     drawerCleanup = null;
     drawer.hidden = true;
+    splitter.hidden = true;
     selected = null;
     tbody.querySelectorAll("tr.sel").forEach((r) => r.classList.remove("sel"));
   }
@@ -1654,6 +1697,7 @@ export function mountK8s(root: HTMLElement) {
     setCursor(selected, false);
     tbody.querySelectorAll("tr").forEach((r) => r.classList.toggle("sel", r.dataset.key === selected));
     drawer.hidden = false;
+    splitter.hidden = false;
     const objNs: string = o.metadata.namespace ?? "";
     $(".obj-title").textContent = `${kind.label.replace(/s$/, "")} ${objNs ? objNs + "/" : ""}${o.metadata.name}`;
 
@@ -2083,15 +2127,216 @@ export function mountK8s(root: HTMLElement) {
   }
 
   async function showYaml(o: Obj) {
-    drawerBody.innerHTML = `<div class="yaml-pane"><textarea spellcheck="false" class="yaml">загрузка…</textarea>
+    const ro = isReadonly();
+    drawerBody.innerHTML = `<div class="yaml-pane">
+      <div class="cf-panel yaml-find" role="search" hidden>
+        <div class="cf-line">
+          <span class="cf-lens">⌕</span>
+          <input class="cf-input" name="search" spellcheck="false" autocomplete="off" placeholder="${t("Найти в файле")}" aria-label="${t("Найти в файле")}" />
+          <span class="cf-count" aria-live="polite"></span>
+          <button type="button" class="cf-btn" data-yf="prev" title="${t("Предыдущее совпадение (Shift+Enter)")}" aria-label="${t("Предыдущее совпадение (Shift+Enter)")}">↑</button>
+          <button type="button" class="cf-btn" data-yf="next" title="${t("Следующее совпадение (Enter)")}" aria-label="${t("Следующее совпадение (Enter)")}">↓</button>
+          <button type="button" class="cf-btn" data-yf="replace-toggle" title="${t("Показать замену (Ctrl+H)")}" aria-label="${t("Показать замену (Ctrl+H)")}" aria-expanded="false"${ro ? " hidden" : ""}>⇄</button>
+          <button type="button" class="cf-btn cf-close" data-yf="close" title="${t("Закрыть (Esc)")}" aria-label="${t("Закрыть (Esc)")}">×</button>
+        </div>
+        <div class="cf-line cf-replace" hidden>
+          <span class="cf-lens">→</span>
+          <input class="cf-input" name="replace" spellcheck="false" autocomplete="off" placeholder="${t("Заменить на…")}" aria-label="${t("Заменить на…")}" />
+          <button type="button" class="cf-act" data-yf="replace-one">${t("Заменить")}</button>
+          <button type="button" class="cf-act" data-yf="replace-all">${t("Все совпадения")}</button>
+        </div>
+        <div class="cf-line cf-opts">
+          <button type="button" class="cf-opt" data-yf="case" title="${t("Учитывать регистр")}" aria-label="${t("Учитывать регистр")}">Aa</button>
+          <button type="button" class="cf-opt" data-yf="word" title="${t("Слово целиком")}" aria-label="${t("Слово целиком")}">ab|</button>
+          <button type="button" class="cf-opt" data-yf="re" title="${t("Регулярное выражение")}" aria-label="${t("Регулярное выражение")}">.*</button>
+          <span class="cf-hint">${t("Enter — дальше · Shift+Enter — назад · Esc — закрыть")}</span>
+        </div>
+      </div>
+      <div class="yaml-edit"><div class="yaml-marks" aria-hidden="true"><pre></pre></div><textarea spellcheck="false" class="yaml">загрузка…</textarea></div>
       <div class="yaml-actions"><span class="err yaml-err"></span><span class="muted yaml-info"></span><span class="spacer"></span>
-      <button class="ghost" data-y="reload">Перечитать</button><button class="primary" data-y="apply" ${isReadonly() ? "disabled title=\"Контекст в режиме только чтения\"" : ""}>Применить</button></div></div>`;
-    const ta = drawerBody.querySelector<HTMLTextAreaElement>("textarea")!;
-    const errEl = drawerBody.querySelector<HTMLElement>(".yaml-err")!;
-    const info = drawerBody.querySelector<HTMLElement>(".yaml-info")!;
+      <button class="ghost" data-y="reload">Перечитать</button><button class="primary" data-y="apply" ${ro ? "disabled title=\"Контекст в режиме только чтения\"" : ""}>Применить</button></div></div>`;
+    const pane = drawerBody.querySelector<HTMLElement>(".yaml-pane")!;
+    const panel = pane.querySelector<HTMLElement>(".yaml-find")!;
+    const findIn = panel.querySelector<HTMLInputElement>("[name=search]")!;
+    const replIn = panel.querySelector<HTMLInputElement>("[name=replace]")!;
+    const replRow = panel.querySelector<HTMLElement>(".cf-replace")!;
+    const countEl = panel.querySelector<HTMLElement>(".cf-count")!;
+    const toggleRepl = panel.querySelector<HTMLButtonElement>("[data-yf=replace-toggle]")!;
+    const marks = pane.querySelector<HTMLElement>(".yaml-marks")!;
+    const marksPre = marks.querySelector<HTMLElement>("pre")!;
+    const ta = pane.querySelector<HTMLTextAreaElement>("textarea")!;
+    const errEl = pane.querySelector<HTMLElement>(".yaml-err")!;
+    const info = pane.querySelector<HTMLElement>(".yaml-info")!;
+    const flags = { case: false, word: false, re: false };
+    let found: FindRange[] = [];
+    let badRegex = false;
+    let current = -1;
+    let markEls: HTMLElement[] = [];
+
+    const opts = () => ({ caseSensitive: flags.case, wholeWord: flags.word, regexp: flags.re });
+    const paintFlags = () => {
+      for (const key of ["case", "word", "re"] as const)
+        panel.querySelector(`[data-yf=${key}]`)!.setAttribute("aria-pressed", String(flags[key]));
+    };
+    paintFlags();
+
+    // Подсветка в textarea: прозрачный слой под текстом, повторяющий его переносы и прокрутку.
+    // Выделение в самом textarea видно только в фокусе, а поиск должен подсвечивать совпадения
+    // всегда — как декорации CodeMirror в IDE.
+    const syncScroll = () => {
+      marks.scrollTop = ta.scrollTop;
+      marks.scrollLeft = ta.scrollLeft;
+    };
+    const fitMarks = () => {
+      const cs = getComputedStyle(ta);
+      marksPre.style.fontFamily = cs.fontFamily;
+      marksPre.style.fontSize = cs.fontSize;
+      marksPre.style.fontWeight = cs.fontWeight;
+      marksPre.style.lineHeight = cs.lineHeight;
+      marksPre.style.letterSpacing = cs.letterSpacing;
+      marksPre.style.padding = cs.padding;
+      marksPre.style.tabSize = cs.tabSize;
+      marksPre.style.borderStyle = cs.borderStyle;
+      marksPre.style.borderWidth = `${cs.borderTopWidth} ${cs.borderRightWidth} ${cs.borderBottomWidth} ${cs.borderLeftWidth}`;
+      const bl = parseFloat(cs.borderLeftWidth) || 0;
+      const br = parseFloat(cs.borderRightWidth) || 0;
+      marksPre.style.width = `${ta.clientWidth + bl + br}px`;
+    };
+    const paintCurrent = () => {
+      markEls.forEach((el, i) => el.classList.toggle("cur", i === current));
+    };
+    const syncCount = () => {
+      countEl.classList.remove("bad");
+      if (!findIn.value) { countEl.textContent = ""; countEl.title = ""; return; }
+      if (badRegex) { countEl.textContent = t("ошибка в выражении"); countEl.title = ""; countEl.classList.add("bad"); return; }
+      if (!found.length) { countEl.textContent = t("нет совпадений"); countEl.title = ""; countEl.classList.add("bad"); return; }
+      countEl.textContent = `${current >= 0 ? `${current + 1}/` : ""}${found.length}`;
+      countEl.title = t("Совпадений: {}").replace("{}", String(found.length));
+    };
+    const renderMarks = () => {
+      markEls = [];
+      if (panel.hidden || !findIn.value || badRegex || !found.length) {
+        marksPre.replaceChildren();
+      } else {
+        const text = ta.value;
+        const frag = document.createDocumentFragment();
+        let last = 0;
+        for (const m of found) {
+          if (m.from > last) frag.append(document.createTextNode(text.slice(last, m.from)));
+          const el = document.createElement("mark");
+          el.textContent = text.slice(m.from, m.to);
+          frag.append(el);
+          markEls.push(el);
+          last = m.to;
+        }
+        // хвостовой перевод строки: высота слоя не меньше высоты прокрутки textarea
+        frag.append(document.createTextNode(`${text.slice(last)}\n`));
+        marksPre.replaceChildren(frag);
+      }
+      fitMarks();
+      paintCurrent();
+      syncScroll();
+    };
+    const revealMatch = (el: HTMLElement | undefined) => {
+      if (!el) return;
+      const top = el.offsetTop;
+      const bottom = top + el.offsetHeight;
+      if (top < ta.scrollTop + 24) ta.scrollTop = Math.max(0, top - 24);
+      else if (bottom > ta.scrollTop + ta.clientHeight - 24) ta.scrollTop = bottom + 24 - ta.clientHeight;
+      syncScroll();
+    };
+    const update = (jump: "from" | "next" | "prev" | null = null) => {
+      const res = findMatches(ta.value, findIn.value, opts());
+      found = res.matches;
+      badRegex = res.error;
+      current = found.findIndex((m) => m.from === ta.selectionStart && m.to === ta.selectionEnd);
+      if (jump && found.length) {
+        const idx = jump === "next"
+          ? stepMatch(found, ta.selectionEnd, 1, true)
+          : jump === "prev"
+            ? stepMatch(found, ta.selectionStart, -1, true)
+            : stepMatch(found, ta.selectionStart, 1, true);
+        if (idx >= 0) {
+          current = idx;
+          ta.setSelectionRange(found[idx].from, found[idx].to);
+        }
+      } else if (jump) {
+        current = -1;
+      }
+      renderMarks();
+      syncCount();
+      if (jump && current >= 0) revealMatch(markEls[current]);
+    };
+    const showReplace = (open: boolean) => {
+      if (toggleRepl.hidden) return;
+      replRow.hidden = !open;
+      toggleRepl.setAttribute("aria-expanded", String(open));
+      const label = t(open ? "Скрыть замену (Ctrl+H)" : "Показать замену (Ctrl+H)");
+      toggleRepl.title = label;
+      toggleRepl.setAttribute("aria-label", label);
+      (open ? replIn : findIn).focus();
+    };
+    const closeFind = () => {
+      panel.hidden = true;
+      marksPre.replaceChildren();
+      markEls = [];
+      ta.focus();
+    };
+    const openFind = (replace: boolean) => {
+      if (panel.hidden) {
+        panel.hidden = false;
+        const from = ta.selectionStart, to = ta.selectionEnd;
+        const selected = to > from ? ta.value.slice(from, to) : "";
+        if (selected && !selected.includes("\n")) findIn.value = selected;
+        fitMarks();
+      }
+      if (replace && !toggleRepl.hidden) {
+        if (replRow.hidden) showReplace(true);
+        else replIn.focus();
+      } else {
+        findIn.focus();
+        findIn.select();
+      }
+      update("from");
+    };
+    const replaceOne = () => {
+      if (ro || !findIn.value || badRegex || !found.length) return;
+      const target = found[current];
+      if (!target) { update("next"); return; }
+      const before = ta.value;
+      const res = replaceMatch(before, findIn.value, opts(), replIn.value, target);
+      if (!res.count) return;
+      // позиция сразу после вставленной замены: следующее совпадение ищем с неё
+      const after = target.to + (res.text.length - before.length);
+      ta.value = res.text;
+      update(null);
+      if (found.length) {
+        const idx = stepMatch(found, after, 1, true);
+        current = idx;
+        ta.setSelectionRange(found[idx].from, found[idx].to);
+      } else {
+        current = -1;
+        ta.setSelectionRange(Math.min(after, ta.value.length), Math.min(after, ta.value.length));
+      }
+      renderMarks();
+      syncCount();
+      revealMatch(markEls[current]);
+    };
+    const replaceAll = () => {
+      if (ro || !findIn.value || badRegex || !found.length) return;
+      const res = replaceAllMatches(ta.value, findIn.value, opts(), replIn.value);
+      if (!res.count) return;
+      const caret = Math.min(ta.selectionStart, res.text.length);
+      ta.value = res.text;
+      ta.setSelectionRange(caret, caret);
+      update(null);
+      toast(t("Заменено совпадений: {}").replace("{}", String(res.count)));
+    };
+
     const read = async () => {
       ta.value = await invoke<string>("k8s_get_yaml", { ctx: ref(), kind: kind.id, namespace: o.metadata.namespace ?? null, name: o.metadata.name });
       info.textContent = `${t("прочитано в")} ${new Date().toLocaleTimeString(locale())}`;
+      if (!panel.hidden) update("from");
     };
     const load = async () => {
       errEl.textContent = "";
@@ -2102,9 +2347,79 @@ export function mountK8s(root: HTMLElement) {
         info.textContent = "";
       }
     };
-    ta.addEventListener("keydown", (e) => {
-      if (e.key === "Tab") { e.preventDefault(); ta.setRangeText("  ", ta.selectionStart, ta.selectionEnd, "end"); }
+    ta.addEventListener("scroll", syncScroll);
+    ta.addEventListener("input", () => { if (!panel.hidden) update(null); });
+    ta.addEventListener("select", () => {
+      if (panel.hidden) return;
+      const idx = found.findIndex((m) => m.from === ta.selectionStart && m.to === ta.selectionEnd);
+      if (idx !== current) { current = idx; paintCurrent(); syncCount(); }
     });
+    ta.addEventListener("keydown", (e) => {
+      if (e.key === "Tab") { e.preventDefault(); ta.setRangeText("  ", ta.selectionStart, ta.selectionEnd, "end"); return; }
+      if (e.key === "Escape" && !panel.hidden) { e.preventDefault(); closeFind(); }
+    });
+    // Ctrl+F / Ctrl+H по физической клавише (раскладка не важна), даже если фокус на вкладке или кнопке
+    const onYamlKey = (e: KeyboardEvent) => {
+      if (root.hidden || e.isComposing || e.altKey || e.shiftKey || !pane.isConnected || !ta.offsetParent) return;
+      if (!(e.ctrlKey || e.metaKey) || (e.code !== "KeyF" && e.code !== "KeyH")) return;
+      const tgt = e.target as HTMLElement | null;
+      if (tgt?.closest("dialog, .xterm")) return;
+      if (tgt?.closest("input, textarea, select") && !tgt.closest(".yaml-pane")) return;
+      e.preventDefault();
+      e.stopPropagation();
+      openFind(e.code === "KeyH");
+    };
+    document.addEventListener("keydown", onYamlKey, true);
+    panel.addEventListener("input", (e) => { if (e.target === findIn) update("from"); });
+    panel.addEventListener("mousedown", (e) => {
+      if ((e.target as HTMLElement).closest("button")) e.preventDefault();
+    });
+    panel.addEventListener("keydown", (e) => {
+      if (e.isComposing) return;
+      if (e.key === "Escape") { e.preventDefault(); closeFind(); return; }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.code === "KeyH") {
+        e.preventDefault();
+        if (!toggleRepl.hidden) showReplace(replRow.hidden);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.code === "KeyF") {
+        e.preventDefault();
+        findIn.focus();
+        findIn.select();
+        return;
+      }
+      if (e.key !== "Enter" || e.ctrlKey || e.metaKey || e.altKey) return;
+      if ((e.target as HTMLElement).tagName !== "INPUT") return;
+      e.preventDefault();
+      if (e.target === replIn) {
+        replaceOne();
+        replIn.focus();
+      } else {
+        update(e.shiftKey ? "prev" : "next");
+        findIn.focus();
+      }
+    });
+    panel.addEventListener("click", (e) => {
+      const btn = (e.target as HTMLElement).closest<HTMLElement>("[data-yf]");
+      if (!btn) return;
+      switch (btn.dataset.yf) {
+        case "prev": update("prev"); findIn.focus(); break;
+        case "next": update("next"); findIn.focus(); break;
+        case "replace-toggle": showReplace(replRow.hidden); break;
+        case "close": closeFind(); break;
+        case "replace-one": replaceOne(); replIn.focus(); break;
+        case "replace-all": replaceAll(); replIn.focus(); break;
+        case "case": flags.case = !flags.case; paintFlags(); update("from"); break;
+        case "word": flags.word = !flags.word; paintFlags(); update("from"); break;
+        case "re": flags.re = !flags.re; paintFlags(); update("from"); break;
+      }
+    });
+    const resizeObs = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => { fitMarks(); syncScroll(); });
+    resizeObs?.observe(ta);
+    drawerCleanup = () => {
+      resizeObs?.disconnect();
+      document.removeEventListener("keydown", onYamlKey, true);
+    };
     drawerBody.querySelector<HTMLElement>("[data-y=reload]")!.onclick = load;
     drawerBody.querySelector<HTMLElement>("[data-y=apply]")!.onclick = async () => {
       if ((await ask("Применить изменения", `Применить YAML к ${o.metadata.name} в контексте ${ctx!.context}?`, { ok: "Применить" })) === null) return;
@@ -2651,6 +2966,7 @@ export function mountK8s(root: HTMLElement) {
   life.on(window, "view-shown", (e) => {
     // leaving the view: stop the live watch (it resumes on return), no reconnect loop in the background
     if ((e as CustomEvent).detail !== "k8s") { closeLabelPick(); stopWatch(); return; }
+    applyDrawerHeight();
     loadContexts();
     if (ctx && !watchId && !kind.source) startWatch();
     render();
