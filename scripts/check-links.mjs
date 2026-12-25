@@ -41,6 +41,8 @@ const checks = [
   { re: /\b(?:boosty\.to|patreon\.com|donationalerts\.com|buymeacoffee\.com|ko-fi\.com|paypal\.me|paypal\.com\/donate|qiwi\.(?:com|me)|tinkoff\.ru\/(?:cf|rm)|cloudtips\.ru|sbp\.nspk\.ru|opencollective\.com|github\.com\/sponsors)\S*/gi, ok: () => false, what: "ссылка на оплату/донат" },
   // crypto wallets
   { re: /\b(?:bc1[ac-hj-np-z02-9]{25,62}|[13][a-km-zA-HJ-NP-Z1-9]{25,34}|0x[a-fA-F0-9]{40}|T[1-9A-HJ-NP-Za-km-z]{33}|U[QC][A-Za-z0-9_-]{46})\b/g, ok: () => false, what: "адрес криптокошелька" },
+  // Nano (XNO): the nano_/xrb_ prefix is unambiguous, so no payment word is needed nearby
+  { re: /\b(?:nano|xrb)_[13][13-9a-km-uw-z]{59}\b/g, ok: () => false, what: "адрес кошелька Nano" },
 ];
 
 for (const f of files) {
