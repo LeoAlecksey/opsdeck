@@ -1125,6 +1125,15 @@ async fn launch(app: &AppHandle, bin: &Path, model: &Path, device: Device, pinne
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    // Large CPU models otherwise allocate four concurrent slots plus up to 8 GiB of
+    // saved prompts. Keep a single warm slot and let llama-server queue other callers.
+    if !matches!(device, Device::Gpu) && cfg!(not(target_os = "macos"))
+        && model.metadata().is_ok_and(|m| m.len() >= 8 * 1024 * 1024 * 1024)
+    {
+        let available = std::thread::available_parallelism().map_or(threads, usize::from);
+        let batch = sysinfo::System::physical_core_count().unwrap_or(threads).min(available).clamp(1, 16);
+        cmd.args(["--parallel", "1", "--cache-ram", "512", "--threads-batch", &batch.to_string()]);
+    }
     match device {
         // as many layers as fit in video memory (llama.cpp's --fit is on by default)
         Device::Gpu => cmd.args(["-ngl", "auto"]),

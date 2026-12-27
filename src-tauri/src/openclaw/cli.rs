@@ -253,16 +253,23 @@ impl Context {
     }
 
     pub async fn run(&self, args: &[String], patch: Option<Value>, secs: u64) -> Result<Value> {
+        self.execute(args, patch.map(|value| Secret::new(value.to_string())), secs, false).await
+    }
+
+    pub async fn chat(&self, args: &[String], message: Secret) -> Result<Value> {
+        self.execute(args, Some(message), 930, true).await
+    }
+
+    async fn execute(&self, args: &[String], input: Option<Secret>, secs: u64, chat: bool) -> Result<Value> {
         let mut cmd = self.command(args).await?;
-        if patch.is_some() {
+        if input.is_some() {
             cmd.stdin(Stdio::piped());
         }
         let mut child = cmd.spawn().map_err(|_| "Не удалось запустить CLI OpenClaw")?;
         let mut out = child.stdout.take().unwrap().take(4 * 1024 * 1024);
         let mut bytes = Zeroizing::new(Vec::new());
         let status = timeout(Duration::from_secs(secs), async {
-            if let Some(input) = patch {
-                let body = Zeroizing::new(input.to_string());
+            if let Some(body) = input {
                 check(body.len() <= 1024 * 1024, "Слишком большой патч")?;
                 child
                     .stdin
@@ -281,6 +288,9 @@ impl Context {
         let data = extract_json(&String::from_utf8_lossy(&bytes)).unwrap_or(Value::Null);
         let partial = data["agentId"].is_string() || data["results"].is_array();
         if (!status.success() || data["ok"] == false) && !partial {
+            if chat {
+                return Err("Агент не ответил. Проверьте Gateway, модель и подключение к серверу".into());
+            }
             if args.first().is_some_and(|a| a == "dashboard") {
                 return Err("Не удалось открыть Control UI".into());
             }

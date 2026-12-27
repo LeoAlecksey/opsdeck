@@ -1918,3 +1918,29 @@ textarea:focus-visible, input[type=checkbox]:focus-visible, input[type=radio]:fo
 .oc dialog { width: min(480px, 90vw); max-height: 85vh; overflow: auto; }
 .oc dialog label { display: block; margin: 6px 0; }
 .oc dialog .form-err { color: var(--danger); }
+
+.oc-chat-host { flex: 1; min-height: 340px; }
+.oc-chat { height: 100%; display: grid; grid-template-columns: minmax(170px, 22%) minmax(0, 1fr); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
+.oc-chat aside, .oc-conversation { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.oc-chat aside { padding: 14px; gap: 12px; background: var(--panel); border-right: 1px solid var(--border); }
+.oc-chat aside select { margin-top: 6px; width: 100%; }
+.oc-chat nav { overflow: auto; }
+.oc-chat nav button { display: block; width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left; background: transparent; border: 0; }
+.oc-chat nav button[aria-pressed=true] { color: var(--accent); background: var(--panel-hover); }
+.oc-chat header { display: flex; align-items: center; gap: 12px; padding: 10px 16px; min-height: 52px; border-bottom: 1px solid var(--border); }
+.oc-chat header button, .oc-composer button { margin-left: auto; }
+.oc-transcript { flex: 1; overflow: auto; padding: 18px 5%; }
+.oc-transcript article { margin: 0 auto 22px; max-width: 80ch; line-height: 1.65; }
+.oc-transcript article div { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; margin: 5px 0; }
+.oc-transcript article b { color: var(--accent); }
+.oc-transcript .oc-user { padding: 10px 16px; border-radius: var(--radius); background: var(--panel-2); }
+.oc-transcript .oc-user b { color: var(--text); }
+.oc-transcript [role=alert] { color: var(--danger); }
+.oc-composer { padding: 12px 18px; border-top: 1px solid var(--border); }
+.oc-composer textarea { width: 100%; resize: vertical; min-height: 54px; max-height: 22vh; font: inherit; padding: 10px; }
+.oc-composer .row { margin-top: 6px; }
+@media (max-width: 720px) {
+  .oc-chat { grid-template-columns: 1fr; grid-template-rows: auto minmax(0,1fr); }
+  .oc-chat aside { display: grid; grid-template-columns: 1fr auto; align-items: end; }
+  .oc-chat nav { grid-column: 1 / -1; max-height: 65px; }
+}

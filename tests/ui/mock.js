@@ -298,6 +298,7 @@ release:
   ];
   let profileStart = "";
 
+  const ocChats = new Map();
   const oc = { active: "", profiles: [] };
   const gateways = new Set(), agents = [], skills = [{ name: "demo", disabled: false }];
   const R = {
@@ -319,6 +320,16 @@ release:
     openclaw_gateway_stop: ({ id }) => { gateways.delete(id); },
     openclaw_status: ({ id }) => ({ running: gateways.has(id), ready: gateways.has(id), leased: false, history: [] }),
     openclaw_ai_sync: null, openclaw_open_dashboard: null,
+    openclaw_chat_history: ({id}) => [...(ocChats.get(id) || [])],
+    openclaw_chat_send: async ({id,agent,session,message}) => {
+      const turns = ocChats.get(id) || [];
+      const turn = {agent,session,question:message,answer:"Demo " + message,model:"opsdeck/local",seconds:2};
+      turns.push(turn);
+      ocChats.set(id,turns);
+      return turn;
+    },
+    openclaw_chat_cancel: null,
+    openclaw_chat_forget: ({id,session}) => ocChats.set(id,(ocChats.get(id)||[]).filter(t=>t.session!==session)),
     openclaw_action: ({ operation, options }) => {
       if (operation === "agents") return agents;
       if (operation === "agent_add") agents.push({ id: options.agent });

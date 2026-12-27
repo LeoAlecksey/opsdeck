@@ -1,5 +1,6 @@
 //! Profiles are independent of the terminal AI. Only an explicit local provider takes a lease.
 pub mod actions;
+pub mod chat;
 mod cli;
 mod secrets;
 mod tunnel;
@@ -44,6 +45,7 @@ pub struct OpenClawProfiles {
 #[derive(Default)]
 pub struct OpenClawState {
     writes: tokio::sync::Mutex<()>,
+    chats: chat::ChatState,
     children: Mutex<HashMap<String, Child>>,
     history: Mutex<HashMap<String, Vec<String>>>,
 }

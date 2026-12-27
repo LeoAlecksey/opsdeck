@@ -1,3 +1,4 @@
+import { openClawChat } from "./openclaw-chat";
 import { helpBtn } from "./help-btn";
 import { invoke } from "./ipc";
 import { ask, esc, toast } from "./ui";
@@ -23,7 +24,7 @@ function checkbox(name: string, label: string) {
 function button(action: string, label: string, key = "", primary = false) {
   return `<button type="button" class="${primary ? "primary" : "ghost"}" data-oc="${action}" data-key="${esc(key)}">${esc(label)}</button>`;
 }
-const tabs = { overview: "Обзор", ai: "Модели ИИ", agents: "Агенты", skills: "Навыки", updates: "Обновления", logs: "Журнал" };
+const tabs = { overview: "Обзор", chat: "Чат", ai: "Модели ИИ", agents: "Агенты", skills: "Навыки", updates: "Обновления", logs: "Журнал" };
 
 export function mountOpenClaw(root: HTMLElement) {
   const life = newLife();
@@ -37,12 +38,15 @@ export function mountOpenClaw(root: HTMLElement) {
     <dialog><form></form></dialog></div>`;
   const q = <T extends HTMLElement = HTMLElement>(s: string) => root.querySelector<T>(s)!;
   const content = q(".oc-content"), feedback = q(".oc-feedback"), select = q<HTMLSelectElement>("select");
+  const chat = openClawChat(content);
+  let preferredAgent = "";
   const dialog = q<HTMLDialogElement>("dialog"), form = q<HTMLFormElement>("form");
   const status = (id: string) => invoke<Status>("openclaw_status", { id });
   const action = <T>(operation: string, options: Fields = {}) => invoke<T>("openclaw_action", { id: all.active, operation, options });
   const activeTabs = (p: Profile) => Object.entries(tabs).filter(([k]) => p.mode !== "external" || ["overview","logs"].includes(k));
 
   function render() {
+    chat.hide();
     const p = current();
     select.hidden = !p;
     select.innerHTML = all.profiles.map(v => `<option value="${esc(v.id)}">${esc(v.name)}</option>`).join("");
@@ -62,6 +66,8 @@ export function mountOpenClaw(root: HTMLElement) {
           ${active ? `${v.mode==="managed" ? st?.running ? button("stop","Остановить") : button("start","Запустить","",true) : ""}
           ${v.mode!=="ssh" ? button("dashboard","Control UI") : ""}${button("edit","Изменить")}${button("delete","Удалить")}` : button("activate","Выбрать",v.id)}</div>`;
       }).join("") + (p.mode==="external" ? "<p class='muted'>Для управления агентами и навыками используйте SSH.</p>" : "");
+    } else if (tab==="chat") {
+      content.replaceChildren();
     } else if (tab==="ai") {
       content.innerHTML = `<h3>${esc(p.name)}</h3><p>${p.provider==="keep" ? "Используются настройки OpenClaw" : esc(p.ai_model)}</p>
         <p class="muted">${esc(p.provider==="local" ? "llama.cpp · "+(p.ai_port || "авто") : p.ai_url)}</p>
@@ -80,9 +86,13 @@ export function mountOpenClaw(root: HTMLElement) {
   async function refresh() {
     render();
     if (!current()) return;
-    if (tab==="agents") {
+    if (tab==="chat") {
+      const agent=preferredAgent;
+      preferredAgent="";
+      await chat.show(all.active,await action<Agent[]>("agents"),agent);
+    } else if (tab==="agents") {
       const rows = await action<Agent[]>("agents");
-      q(".oc-list").innerHTML = rows.map(v => `<div class="oc-entry"><div><strong>${esc(v.name || v.id)}</strong><div class="muted">${esc(v.workspace)} ${esc(v.model)}</div></div>${button("agent_delete","Удалить",v.id)}</div>`).join("") || "Агентов пока нет";
+      q(".oc-list").innerHTML = rows.map(v => `<div class="oc-entry"><div><strong>${esc(v.name || v.id)}</strong><div class="muted">${esc(v.workspace)} ${esc(v.model)}</div></div>${button("talk","Открыть чат",v.id)}${button("agent_delete","Удалить",v.id)}</div>`).join("") || "Агентов пока нет";
     } else if (tab==="skills") {
       const report = await action<{skills: Skill[]}>("skills");
       q(".oc-list").innerHTML = report.skills.map(v => `<div class="oc-entry"><div><strong>${esc(v.name)}</strong><div class="muted">${esc(v.description)}</div></div>${button(v.disabled?"enable":"disable",v.disabled?"Включить":"Отключить",v.skillKey||v.name)}</div>`).join("") || "Навыков пока нет";
@@ -132,6 +142,7 @@ export function mountOpenClaw(root: HTMLElement) {
         cli_path:val("cli_path"),gateway_port:Number(val("gateway_port")),gateway_url:val("gateway_url"),ssh_host:val("ssh_host"),
         provider:val("provider"),ai_port:Number(val("ai_port")),ai_model:val("ai_model"),ai_url:val("ai_url"),has_token:false };
       all = await invoke<Profiles>("openclaw_profile_save",{profile,token:data.has("clear")?"":val("token")||null});
+      chat.reset(profile.id);
       tab="overview";
       await refresh();
     });
@@ -184,7 +195,8 @@ export function mountOpenClaw(root: HTMLElement) {
       case "activate": all=await invoke<Profiles>("openclaw_profile_activate",{id:key}); tab="overview"; break;
       case "delete":
         if (await ask("Удалить сервер?","Профиль и токен будут удалены. Файлы останутся на диске.",{danger:true})===null) return;
-        all=await invoke<Profiles>("openclaw_profile_delete",{id}); states.delete(id); break;
+        all=await invoke<Profiles>("openclaw_profile_delete",{id}); states.delete(id); chat.reset(id); break;
+      case "talk": preferredAgent=key; tab="chat"; break;
       case "tab": tab=key; break;
       case "start": await invoke("openclaw_gateway_start",{id}); all=await invoke<Profiles>("openclaw_profiles"); break;
       case "stop": await invoke("openclaw_gateway_stop",{id}); break;
@@ -234,5 +246,5 @@ export function mountOpenClaw(root: HTMLElement) {
   });
   life.on(select,"change",()=>void work(()=>click("activate",select.value,"")));
   void work(async()=>{all=await invoke<Profiles>("openclaw_profiles");await refresh();});
-  return ()=>{disposed=true;life.dispose();dialog.close();};
+  return ()=>{disposed=true;chat.dispose();life.dispose();dialog.close();};
 }

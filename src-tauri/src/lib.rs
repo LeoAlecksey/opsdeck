@@ -1,4 +1,4 @@
-use openclaw::actions;
+use openclaw::{actions, chat};
 use tauri::Manager;
 
 mod agent;
@@ -248,6 +248,10 @@ pub fn run() {
             openclaw::openclaw_profiles,
             openclaw::openclaw_profile_save,
             openclaw::openclaw_open_dashboard,
+            chat::openclaw_chat_send,
+            chat::openclaw_chat_cancel,
+            chat::openclaw_chat_history,
+            chat::openclaw_chat_forget,
             actions::openclaw_action,
             openclaw::openclaw_profile_activate,
             openclaw::openclaw_profile_delete,
@@ -438,6 +442,10 @@ mod tests {
         assert_async!(crate::connectors::connector_save, crate::connectors::Connector, Option<String>, Option<String>);
         assert_async!(crate::db::db_list);
         assert_async!(crate::db::db_save, tauri::State<'static, crate::db::DbState>, crate::db::DbProfile, Option<String>);
+        assert_async!(crate::openclaw::chat::openclaw_chat_send, AppHandle, String, String, String, String);
+        assert_async!(crate::openclaw::chat::openclaw_chat_cancel, AppHandle, String, String);
+        assert_async!(crate::openclaw::chat::openclaw_chat_history, AppHandle, String);
+        assert_async!(crate::openclaw::chat::openclaw_chat_forget, AppHandle, String, String);
         assert_async!(crate::openclaw::openclaw_profiles);
         assert_async!(crate::openclaw::openclaw_profile_save, AppHandle, crate::openclaw::OpenClawProfile, Option<String>);
         assert_async!(crate::openclaw::openclaw_open_dashboard, String);
