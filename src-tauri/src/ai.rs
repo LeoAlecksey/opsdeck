@@ -270,6 +270,11 @@ enum Selected {
     Custom(PathBuf),
 }
 
+/// Same context limit passed to llama-server on launch.
+pub(crate) fn local_context() -> u32 {
+    ctx_size(&choice())
+}
+
 fn choice() -> Choice {
     store::load_json(CHOICE_FILE).unwrap_or_default()
 }

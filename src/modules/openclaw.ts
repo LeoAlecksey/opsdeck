@@ -210,17 +210,19 @@ export function mountOpenClaw(root: HTMLElement) {
     if (busy || disposed) return;
     busy=true;
     select.disabled=true;
-    feedback.textContent="Ожидание ответа…";
+    const pending = document.createElement("span");
+    pending.textContent="Ожидание ответа…";
+    feedback.replaceChildren(pending);
     const submit=form.querySelector<HTMLButtonElement>("[type=submit]");
     if (submit) submit.disabled=true;
     try {
       await task();
-      if (feedback.textContent==="Ожидание ответа…") feedback.textContent="";
     } catch (err) {
       feedback.textContent=String(err);
       if (dialog.open) q(".form-err").textContent=String(err);
       else if (!disposed) toast(String(err),"err");
     } finally {
+      pending.remove();
       busy=false;
       select.disabled=false;
       if (submit) submit.disabled=false;

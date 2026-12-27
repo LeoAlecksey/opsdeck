@@ -345,7 +345,7 @@ pub async fn openclaw_status(app: AppHandle, id: String) -> Result<OpenClawStatu
     })
 }
 
-fn provider_patch(p: &OpenClawProfile) -> Value {
+fn provider_patch(p: &OpenClawProfile, context: u32) -> Value {
     let local = p.provider == "local";
     let base = if local {
         format!("http://127.0.0.1:{}/v1", p.ai_port)
@@ -354,7 +354,7 @@ fn provider_patch(p: &OpenClawProfile) -> Value {
     };
     let mut model = json!({"id":p.ai_model,"name":p.ai_model});
     if local {
-        model = json!({"id":p.ai_model,"name":"OpsDeck local AI","contextWindow":8192,"maxTokens":2048,
+        model = json!({"id":p.ai_model,"name":"OpsDeck local AI","contextWindow":context,"maxTokens":2048,
                      "compat":{"supportsTools":true,"toolSchemaProfile":"llamacpp"}});
     }
     json!({"models":{"mode":"merge","providers":{"opsdeck":{"baseUrl":base,"apiKey":"opsdeck-local",
@@ -363,8 +363,12 @@ fn provider_patch(p: &OpenClawProfile) -> Value {
 
 async fn sync(app: &AppHandle, ctx: &mut cli::Context, lease: bool) -> Result<()> {
     check(ctx.p.provider != "keep", "Выберите провайдера в профиле")?;
+    let mut context = 0;
     if ctx.p.provider == "local" {
-        check(disk(|| Ok(ai::local_ready())).await?, "Локальный ИИ не установлен")?;
+        context = disk(|| {
+            check(ai::local_ready(), "Локальный ИИ не установлен")?;
+            Ok(ai::local_context())
+        }).await?;
         let wanted = (ctx.p.ai_port != 0).then_some(ctx.p.ai_port);
         let port = ai::ensure_server_on(app, wanted).await?;
         check(port != ctx.p.gateway_port, "Порты Gateway и ИИ совпадают")?;
@@ -391,7 +395,7 @@ async fn sync(app: &AppHandle, ctx: &mut cli::Context, lease: bool) -> Result<()
     };
     ctx.run(
         &cli::args(&["config", "patch", "--stdin"]),
-        Some(provider_patch(&ctx.p)),
+        Some(provider_patch(&ctx.p, context)),
         30,
     )
     .await?;
@@ -620,14 +624,17 @@ mod tests {
         };
         p.validate().unwrap();
         assert_eq!(
-            provider_patch(&p)["models"]["providers"]["opsdeck"]["models"][0]["compat"]["toolSchemaProfile"],
+            provider_patch(&p, 16384)["models"]["providers"]["opsdeck"]["models"][0]["compat"]["toolSchemaProfile"],
             "llamacpp"
         );
+        for size in ai::CTX_OPTIONS {
+            assert_eq!(provider_patch(&p, size)["models"]["providers"]["opsdeck"]["models"][0]["contextWindow"],size);
+        }
         p.provider = "remote".into();
         p.ai_url = "http://model.local:11434/v1".into();
         p.validate().unwrap();
         assert_eq!(
-            provider_patch(&p)["models"]["providers"]["opsdeck"]["baseUrl"],
+            provider_patch(&p, 16384)["models"]["providers"]["opsdeck"]["baseUrl"],
             p.ai_url
         );
         assert!(serde_json::to_value(&p).unwrap().get("token").is_none());

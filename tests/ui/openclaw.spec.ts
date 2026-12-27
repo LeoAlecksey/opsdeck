@@ -86,3 +86,16 @@ test.describe("Detached OpenClaw",()=>{
     await expect(oc.getByText("Подключите первый сервер")).toBeVisible();
   });
 });
+
+test.describe("OpenClaw status in English", () => {
+  test.use({ demo: { lang: "en" } });
+  test("clears the translated busy indicator after a real asynchronous refresh", async ({ app, page }) => {
+    await app.view("openclaw");
+    const oc = page.locator(".oc");
+    await oc.locator("[data-oc=new]").click();
+    await oc.locator("[name=name]").fill("Lab");
+    await oc.locator("[type=submit]").click();
+    await expect(oc.locator(".selected")).toContainText("Lab");
+    await expect(oc.locator(".oc-feedback")).toBeEmpty();
+  });
+});
