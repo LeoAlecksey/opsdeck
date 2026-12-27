@@ -329,6 +329,7 @@ pub struct AiState {
     /// держатель → закреплённый порт. Пока аренда есть, сервер не останавливается по простою,
     /// а упавший сервер поднимается снова.
     leases: Mutex<BTreeMap<String, u16>>,
+    lease_changed: tokio::sync::Notify,
     /// запуск сервера только по одному: подсказка в терминале и сторож аренды не поднимут два.
     start_lock: tokio::sync::Mutex<()>,
 }
@@ -1010,6 +1011,7 @@ pub(crate) fn local_ready() -> bool {
 pub(crate) fn acquire_lease(app: &AppHandle, holder: &str, port: u16) {
     let state = app.state::<AiState>();
     state.leases.lock().unwrap().insert(holder.to_string(), port);
+    state.lease_changed.notify_one();
 }
 
 /// Отпустить аренду: сервер доживёт до обычной остановки по простою.
@@ -1160,7 +1162,7 @@ pub fn shutdown(app: &AppHandle) {
     if let Some(mut s) = state.server.lock().unwrap().take() {
         let _ = s.child.kill();
         let _ = s.child.wait();
-    }
+    };
 }
 
 /// Background: stop the server after IDLE_STOP without requests. Пока сервер нужен OpenClaw
@@ -1173,8 +1175,9 @@ pub fn spawn_idle_stop(app: AppHandle) {
                 let state = app.state::<AiState>();
                 lease_port(&state).is_some()
             };
-            tokio::time::sleep(if leased { Duration::from_secs(3) } else { Duration::from_secs(60) }).await;
             let state = app.state::<AiState>();
+            let delay = Duration::from_secs(if leased { 3 } else { 60 });
+            let _ = tokio::time::timeout(delay, state.lease_changed.notified()).await;
             if let Some(port) = lease_port(&state) {
                 let alive = {
                     let mut g = state.server.lock().unwrap();
@@ -1193,7 +1196,7 @@ pub fn spawn_idle_stop(app: AppHandle) {
                 if alive {
                     continue;
                 }
-                if local_ready() {
+                if tauri::async_runtime::spawn_blocking(local_ready).await.unwrap_or(false) {
                     match ensure_server_on(&app, Some(port)).await {
                         Ok(_) => last_retry_log = None,
                         Err(e) => {

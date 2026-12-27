@@ -1,3 +1,4 @@
+use openclaw::actions;
 use tauri::Manager;
 
 mod agent;
@@ -24,6 +25,7 @@ mod keepass;
 mod mikrotik;
 mod net;
 mod notes;
+mod openclaw;
 mod gopass;
 mod passbolt;
 mod popout;
@@ -88,6 +90,7 @@ pub fn run() {
         .manage(ide::IdeState::default())
         .manage(alerts::AlertsState::default())
         .manage(sysmon::SysState::default())
+        .manage(openclaw::OpenClawState::default())
         .manage(ai::AiState::default())
         .manage(k8s_events::EventsState::default())
         .manage(aichat::ChatState::default())
@@ -242,6 +245,16 @@ pub fn run() {
             code::code_git_op,
             code::pick_folder,
             i18n::set_lang,
+            openclaw::openclaw_profiles,
+            openclaw::openclaw_profile_save,
+            openclaw::openclaw_open_dashboard,
+            actions::openclaw_action,
+            openclaw::openclaw_profile_activate,
+            openclaw::openclaw_profile_delete,
+            openclaw::openclaw_gateway_start,
+            openclaw::openclaw_gateway_stop,
+            openclaw::openclaw_ai_sync,
+            openclaw::openclaw_status,
             ai::ai_status,
             ai::ai_install,
             ai::ai_cancel,
@@ -396,6 +409,7 @@ pub fn run() {
                 dbtunnel::close_all(&app.state::<dbtunnel::TunnelState>());
                 log::info!("OpsDeck exiting");
                 ide::cleanup(app);
+                openclaw::shutdown(app);
                 ai::shutdown(app);
                 #[cfg(target_os = "linux")]
                 embed::release_layer();
@@ -424,6 +438,16 @@ mod tests {
         assert_async!(crate::connectors::connector_save, crate::connectors::Connector, Option<String>, Option<String>);
         assert_async!(crate::db::db_list);
         assert_async!(crate::db::db_save, tauri::State<'static, crate::db::DbState>, crate::db::DbProfile, Option<String>);
+        assert_async!(crate::openclaw::openclaw_profiles);
+        assert_async!(crate::openclaw::openclaw_profile_save, AppHandle, crate::openclaw::OpenClawProfile, Option<String>);
+        assert_async!(crate::openclaw::openclaw_open_dashboard, String);
+        assert_async!(crate::openclaw::actions::openclaw_action, AppHandle, String, String, crate::openclaw::actions::Options);
+        assert_async!(crate::openclaw::openclaw_profile_activate, AppHandle, String);
+        assert_async!(crate::openclaw::openclaw_profile_delete, AppHandle, String);
+        assert_async!(crate::openclaw::openclaw_gateway_start, AppHandle, String);
+        assert_async!(crate::openclaw::openclaw_gateway_stop, AppHandle, String);
+        assert_async!(crate::openclaw::openclaw_ai_sync, AppHandle, String);
+        assert_async!(crate::openclaw::openclaw_status, AppHandle, String);
         assert_async!(crate::ai::ai_remove, AppHandle);
         assert_async!(crate::ai::ai_remove_model, AppHandle, String);
         assert_async!(crate::ai::ai_set_ctx, AppHandle, u32);

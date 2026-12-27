@@ -33,6 +33,7 @@ const VIEWS: &[(&str, &str)] = &[
     ("gopass", "gopass"),
     ("winbox", "MikroTik / WinBox"),
     ("agent", "ИИ-агент"),
+    ("openclaw", "OpenClaw"),
 ];
 
 /// Заголовок раздела или `None`, если выносить его нельзя.

@@ -1,0 +1,88 @@
+import { test, expect } from "./fixtures";
+
+test("Independent Gateways, Control UI and profile switching", async ({app,page}) => {
+  expect(app.loaded("openclaw.ts")).toBe(false);
+  await app.view("openclaw");
+  const oc = page.locator(".oc");
+  const click = (name: string) => oc.getByRole("button",{name,exact:true}).click();
+  for (const name of ["demo-a","demo-b"]) {
+    await click("Добавить сервер");
+    await oc.locator('[name=name]').fill(name);
+    await click("Применить");
+    await click("Запустить");
+    await expect(oc.locator(".selected .oc-ready")).toBeVisible();
+  }
+  await expect(oc.locator(".oc-ready")).toHaveCount(2);
+  await click("Выбрать");
+  await click("Control UI");
+  await app.called("openclaw_open_dashboard");
+  expect(JSON.stringify(await app.calls("openclaw_open_dashboard"))).not.toMatch(/token|browserUrl/i);
+  await click("Остановить");
+  await expect(oc.locator(".oc-ready")).toHaveCount(1);
+  await click("Изменить");
+  await oc.locator('[name=provider]').selectOption("local");
+  await click("Применить");
+  await click("Модели ИИ");
+  await click("Синхронизировать ИИ");
+  await page.locator("dialog.ask button[value=ok]").click();
+  await app.called("openclaw_ai_sync");
+});
+
+test("Agent, skill and update actions require explicit submission", async ({app,page}) => {
+  await app.view("openclaw");
+  const oc=page.locator(".oc");
+  const click=(name:string)=>oc.getByRole("button",{name,exact:true}).click();
+  const confirm=()=>page.locator("dialog.ask button[value=ok]").click();
+  await click("Добавить сервер");
+  await oc.locator('[name=name]').fill("demo");
+  await click("Применить");
+  await click("Агенты");
+  await click("Добавить агента");
+  await oc.locator('[name=agent]').fill("example");
+  await oc.locator('[name=workspace]').fill("/srv/demo");
+  await click("Применить");
+  await expect(oc.locator(".oc-list")).toContainText("example");
+  await click("Удалить");
+  await confirm();
+  await expect(oc.locator(".oc-list")).not.toContainText("example");
+  await click("Навыки");
+  await click("Отключить");
+  await click("Включить");
+  await click("Установить навык");
+  await oc.locator('[name=source]').fill("@demo/example");
+  await oc.locator('[name=acknowledge]').check();
+  await click("Применить");
+  await confirm();
+  await expect(oc.locator(".oc-list")).toContainText("@demo/example");
+  await click("Обновить навыки");
+  await oc.locator('[name=all]').check();
+  await click("Применить");
+  await click("Обновления");
+  await click("Проверить версию");
+  await expect(oc.locator(".oc-feedback")).toContainText("update_status");
+  await click("План обновления");
+  await click("Применить");
+  await expect(oc.locator(".oc-feedback")).toContainText("update_dry_run");
+  await click("Обновить OpenClaw");
+  await click("Применить");
+  await confirm();
+  await expect(oc.locator(".oc-feedback")).toContainText("update_run");
+});
+
+test.describe("Detached OpenClaw",()=>{
+  test.use({demo:{win:"pop-openclaw"}});
+  test("external profile does not expose local CLI actions",async ({page,app})=>{
+    const oc=page.locator(".oc");
+    await oc.locator('[data-oc=new]').click();
+    await oc.locator('[name=name]').fill("demo");
+    await oc.locator('[name=mode]').selectOption("external");
+    await oc.locator('[name=gateway_url]').fill("https://demo.local");
+    await oc.locator('[type=submit]').click();
+    await expect(oc.locator('[data-oc=dashboard]')).toBeVisible();
+    await expect(oc.locator('[data-oc=start], [data-key=agents], [data-key=updates]')).toHaveCount(0);
+    expect(await app.calls("openclaw_action")).toEqual([]);
+    await oc.locator('[data-oc=delete]').click();
+    await page.locator("dialog.ask button[value=ok]").click();
+    await expect(oc.getByText("Подключите первый сервер")).toBeVisible();
+  });
+});

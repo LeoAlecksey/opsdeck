@@ -1907,3 +1907,14 @@ textarea:focus-visible, input[type=checkbox]:focus-visible, input[type=radio]:fo
 .k8s-create-dialog form { display: flex; flex-direction: column; gap: 10px; }
 .k8s-create-dialog .k8s-create-editor { width: 100%; min-height: 45vh; box-sizing: border-box; resize: vertical; font: 13px/1.5 monospace; padding: 12px; }
 .k8s-create-dialog .k8s-create-error { min-height: 1em; margin: 0; white-space: pre-wrap; }
+
+/* OpenClaw */
+.oc .row, .oc-entry { flex-wrap: wrap; gap: 8px; }
+.oc-entry { display: flex; align-items: center; padding: 14px 12px; border-bottom: 1px solid var(--border); }
+.oc-entry > div { flex: 1 1 180px; overflow-wrap: anywhere; line-height: 1.55; }
+.oc-entry.selected { border-left: 3px solid var(--accent); }
+.oc-ready { color: var(--success); }
+.oc-feedback, .oc pre { white-space: pre-wrap; overflow-wrap: anywhere; font-family: monospace; }
+.oc dialog { width: min(480px, 90vw); max-height: 85vh; overflow: auto; }
+.oc dialog label { display: block; margin: 6px 0; }
+.oc dialog .form-err { color: var(--danger); }

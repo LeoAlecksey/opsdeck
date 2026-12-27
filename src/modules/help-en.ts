@@ -369,6 +369,7 @@ export const HELP_EN: Record<string, { title: string; html: string }> = {
       <li>Passbolt entries can be bound to web panels, SSH hosts, databases and MikroTik routers — then passwords are taken from here.</li>
       <li>While Passbolt is unlocked, passwords are in the palette ${kbd("Ctrl+Shift+P")} → “Password: …”.</li></ul>`,
   },
+  openclaw: { title: "OpenClaw", html: `<h4>Connections</h4><p>Install the OpenClaw CLI for local instances. Give each Gateway a separate port. Switching profiles keeps other instances running. OpsDeck stops its own Gateways on exit.</p><p>External URLs support health checks and Control UI. For SSH, configure key authentication and verify the host key. Commands run as the remote user.</p><h4>Models and skills</h4><p>The current provider is kept by default. Sync changes the primary model. Use a URL reachable from the Gateway host. For SSH profiles, syncing the built-in model opens a reverse tunnel. The server needs cat, forwarding enabled and GatewayPorts no. Exiting OpsDeck closes the tunnel. Skills can execute code. Check their source before installing.</p>` },
   agent: {
     title: "AI agent",
     html: `

@@ -298,7 +298,37 @@ release:
   ];
   let profileStart = "";
 
+  const oc = { active: "", profiles: [] };
+  const gateways = new Set(), agents = [], skills = [{ name: "demo", disabled: false }];
   const R = {
+    openclaw_profiles: () => oc,
+    openclaw_profile_save: ({ profile, token }) => {
+      gateways.delete(profile.id);
+      oc.active = profile.id;
+      oc.profiles = [...oc.profiles.filter(p => p.id !== profile.id), { ...profile, has_token: !!token }];
+      return oc;
+    },
+    openclaw_profile_activate: ({ id }) => { oc.active = id; return oc; },
+    openclaw_profile_delete: ({ id }) => {
+      gateways.delete(id);
+      oc.profiles = oc.profiles.filter(p => p.id !== id);
+      oc.active = oc.profiles[0]?.id || "";
+      return oc;
+    },
+    openclaw_gateway_start: ({ id }) => { gateways.add(id); },
+    openclaw_gateway_stop: ({ id }) => { gateways.delete(id); },
+    openclaw_status: ({ id }) => ({ running: gateways.has(id), ready: gateways.has(id), leased: false, history: [] }),
+    openclaw_ai_sync: null, openclaw_open_dashboard: null,
+    openclaw_action: ({ operation, options }) => {
+      if (operation === "agents") return agents;
+      if (operation === "agent_add") agents.push({ id: options.agent });
+      if (operation === "agent_delete") agents.splice(agents.findIndex(a => a.id === options.agent), 1);
+      if (operation === "skills") return { skills };
+      if (operation === "skill_toggle") skills.find(s => s.name === options.source).disabled = !options.enabled;
+      if (operation === "skill_install") skills.push({ name: options.source });
+      if (operation.startsWith("update_")) return { status: operation };
+      return { ok: true };
+    },
     transfer_parts: [
       { id: "settings", label: "Настройки и интерфейс", files: 5, bytes: 9000, default: true, warn: "" },
       { id: "ssh", label: "SSH-хосты и группы", files: 2, bytes: 3000, default: true, warn: "" },
@@ -420,7 +450,7 @@ release:
       { id: "infra/stage/argocd", title: "argocd", folder: "infra/stage" },
     ],
     gp_copy: null, gp_forget: null, gp_username: "ops",
-    popout_views: ["terminal", "k8s", "alerts", "net", "ssh", "monitor", "sftp", "yc", "code", "db", "notes", "tasks", "vault", "passbolt", "gopass", "winbox", "agent"],
+    popout_views: ["terminal", "k8s", "alerts", "net", "ssh", "monitor", "sftp", "yc", "code", "db", "notes", "tasks", "vault", "passbolt", "gopass", "winbox", "agent", "openclaw"],
     agent_policy: { enabled: false, mode: "read", hosts: {}, allow_sudo: false, allow_local: false, max_steps: 12, step_timeout_s: 20, output_limit: 4000, extra_read: [], always_ask: [], deny: [], model: { source: "app", host: "", port: "", name: "" } },
     agent_policy_save: null,
     term_handoff_put: null, term_handoff_take: null, pty_adopt: null,
