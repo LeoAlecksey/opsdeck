@@ -111,6 +111,8 @@ test("chat keeps agent sessions separate, escapes output and restores history", 
   await oc.locator('[data-oc=talk][data-key=demo]').click();
   const input=oc.locator(".oc-message");
   await expect(oc.locator(".oc-agent")).toHaveValue("demo");
+  const loads = async () => (await app.calls("openclaw_action")).filter(c=>c.args.operation==="agents").length;
+  expect(await loads()).toBe(1);
   await input.fill("<img src=x>");
   await input.press("Shift+Enter");
   await input.pressSequentially("two");
@@ -141,6 +143,7 @@ test("chat keeps agent sessions separate, escapes output and restores history", 
   await oc.locator("[data-key=overview]").click();
   await oc.locator("[data-key=chat]").click();
   await expect(oc.locator("[data-chat=thread]")).toHaveCount(2);
+  expect(await loads()).toBe(2);
   const search=oc.locator(".oc-search");
   await search.fill("DEMO NeXt");
   await expect(oc.locator("[data-chat=thread]")).toHaveCount(1);

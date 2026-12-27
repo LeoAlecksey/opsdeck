@@ -40,7 +40,7 @@ export function mountOpenClaw(root: HTMLElement) {
   const q = <T extends HTMLElement = HTMLElement>(s: string) => root.querySelector<T>(s)!;
   const content = q(".oc-content"), feedback = q(".oc-feedback"), select = q<HTMLSelectElement>("select");
   const chat = openClawChat(content);
-  let preferredAgent = "";
+  let listedAgents: Agent[] = [];
   const dialog = q<HTMLDialogElement>("dialog"), form = q<HTMLFormElement>("form");
   const status = (id: string) => invoke<Status>("openclaw_status", { id });
   const action = <T>(operation: string, options: Fields = {}) => invoke<T>("openclaw_action", { id: all.active, operation, options });
@@ -84,15 +84,16 @@ export function mountOpenClaw(root: HTMLElement) {
     }
   }
 
-  async function refresh() {
+  async function refresh(preferredAgent = "") {
+    const fromList = preferredAgent ? listedAgents : undefined;
+    listedAgents = [];
     render();
     if (!current()) return;
     if (tab==="chat") {
-      const agent=preferredAgent;
-      preferredAgent="";
-      await chat.show(all.active,await action<Agent[]>("agents"),agent);
+      await chat.show(all.active, fromList ?? await action<Agent[]>("agents"), preferredAgent);
     } else if (tab==="agents") {
       const rows = await action<Agent[]>("agents");
+      listedAgents = rows;
       q(".oc-list").innerHTML = rows.map(v => `<div class="oc-entry"><div><strong>${esc(v.name || v.id)}</strong><div class="muted">${esc(v.workspace)} ${esc(v.model)}</div></div>${button("talk","Открыть чат",v.id)}${button("agent_delete","Удалить",v.id)}</div>`).join("") || "Агентов пока нет";
     } else if (tab==="skills") {
       const report = await action<{skills: Skill[]}>("skills");
@@ -197,7 +198,7 @@ export function mountOpenClaw(root: HTMLElement) {
       case "delete":
         if (await ask("Удалить сервер?","Профиль и токен будут удалены. Файлы останутся на диске.",{danger:true})===null) return;
         all=await invoke<Profiles>("openclaw_profile_delete",{id}); states.delete(id); chat.reset(id); break;
-      case "talk": preferredAgent=key; tab="chat"; break;
+      case "talk": tab="chat"; return refresh(key);
       case "tab": tab=key; break;
       case "start": await invoke("openclaw_gateway_start",{id}); all=await invoke<Profiles>("openclaw_profiles"); break;
       case "stop": await invoke("openclaw_gateway_stop",{id}); break;
