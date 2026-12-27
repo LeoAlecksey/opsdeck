@@ -294,6 +294,12 @@ impl Context {
                 status.code().unwrap_or(-1)
             ));
         }
+        // These commands have human-readable output. Never send paths or raw CLI text to IPC.
+        if matches!(args, [group, op, ..] if group=="skills" && matches!(op.as_str(),"install"|"update"))
+            && data.is_null()
+        {
+            return Ok(json!({"ok":true}));
+        }
         check(
             !data.is_null() || args.first().is_some_and(|a| a == "config"),
             "CLI не вернул JSON",
@@ -362,5 +368,30 @@ mod tests {
         let (bin, script) = resolve("", true, std::slice::from_ref(&dir)).unwrap();
         assert!(bin.ends_with("node.exe") && script.unwrap().ends_with("openclaw.mjs"));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an explicitly selected OpenClaw SSH lab"]
+    async fn ssh_lab_read_only() {
+        let mut p = OpenClawProfile {
+            id: "demo".into(),
+            name: "lab".into(),
+            mode: "ssh".into(),
+            provider: "keep".into(),
+            gateway_port: 18789,
+            ssh_host: env::var("OPSDECK_TEST_OPENCLAW_HOST").unwrap(),
+            ..Default::default()
+        };
+        p.validate().unwrap();
+        let ctx = Context {
+            p,
+            token: None,
+            root: PathBuf::new(),
+        };
+        assert!(ctx.health().await);
+        let agents = ctx.run(&args(&["agents", "list", "--json"]), None, 30).await.unwrap();
+        assert!(agents.is_array());
+        let skills = ctx.run(&args(&["skills", "list", "--json"]), None, 30).await.unwrap();
+        assert!(skills["skills"].is_array());
     }
 }

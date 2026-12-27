@@ -201,7 +201,10 @@ fn build(op: &str, o: &Options, ssh: bool) -> Result<(Vec<String>, Option<Value>
         }
         _ => return Err("Неизвестная операция OpenClaw".into()),
     };
-    a.push("--json".into());
+    // OpenClaw 2026.12.21 only accepts --json on skills list, not install/update.
+    if !matches!(op, "skill_install" | "skills_update") {
+        a.push("--json".into());
+    }
     Ok((a, None))
 }
 
@@ -313,7 +316,10 @@ mod tests {
         o.agent = "OpenClaw".into();
         assert!(build("agent_delete", &o, false).is_err());
         o.source = "@demo/tool".into();
-        assert!(build("skill_install", &o, false).is_ok());
+        for op in ["skill_install", "skills_update"] {
+            assert!(!build(op, &o, false).unwrap().0.iter().any(|s| s == "--json"));
+        }
+        assert!(build("skills", &o, false).unwrap().0.iter().any(|s| s == "--json"));
         o.global = true;
         assert!(build("skill_install", &o, false).is_err());
         o.sha = "a".repeat(40);
