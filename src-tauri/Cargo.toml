@@ -29,7 +29,9 @@ chrono = "0.4"
 flate2 = "1"
 axum = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
-tauri-plugin-notification = "2"
+# 2.6–2.8 pin vulnerable zbus 5 on Linux. 2.5.1 uses notify-rust
+# without a separate zbus connection. Revisit when the plugin supports zbus 6.9+.
+tauri-plugin-notification = "=2.5.1"
 tauri-plugin-updater = "2"
 tauri-plugin-dialog = "2"
 sysinfo = "0.37"
@@ -64,10 +66,14 @@ json5 = "1"
 tar = "0.4"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 sha2 = "0.10"
-# secret-service (Linux), Keychain (macOS), Credential Manager (Windows)
-keyring = { version = "3", features = ["sync-secret-service", "crypto-rust", "vendored", "apple-native", "windows-native"] }
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+keyring = { version = "3", features = ["apple-native", "windows-native"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# Use the synchronous Secret Service store directly. keyring 3 also resolves
+# an unused async backend with vulnerable zbus 4 when crypto-rust is enabled.
+keyring-core = "1.1"
+dbus-secret-service-keyring-store = { version = "1.1", features = ["crypto-rust", "vendored"] }
 # must match the versions tauri uses (embedded web panels reparent webviews in GTK)
 gtk = "0.18"
 webkit2gtk = "2.0"
