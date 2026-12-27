@@ -26,6 +26,7 @@
 <a  href="module-gopass.html">gopass</a>
 <a  href="module-passbolt.html">Passbolt</a>
 <a  href="module-agent.html">ИИ-агент</a>
+<a  href="module-openclaw.html">OpenClaw</a>
 <a  href="module-winbox.html">MikroTik</a>
 <a  href="module-settings.html">Настройки</a>
 <a  href="reference.html">Установка, сборка и технический справочник</a></nav><div class="aside-foot">Версия dev<br><a href="https://github.com/LeoAlecksey/opsdeck/issues">Сообщить о проблеме ↗</a></div></aside>
@@ -39,6 +40,8 @@
 <p>Пошаговая настройка встроенной модели, внешнего сервера и OpenCode через JSON — в <a href="ai.html">отдельном руководстве</a>.</p>
 <p>В <strong>⚙ → Локальный ИИ</strong> выберите модель и нажмите <strong>Установить</strong>. После установки <code>Ctrl+Shift+K</code> создаёт команду по текстовому запросу; <strong>Вставить</strong> добавляет её в строку без запуска. Вместо встроенной модели можно задать OpenAI-совместимый сервер (Ollama, vLLM, LM Studio): адрес, модель и при необходимости API-ключ.</p>
 <p>AI-панель может запускать установленные CLI-агенты Claude Code, Codex, Gemini, Aider или OpenCode. Для расследования включите модуль <strong>ИИ-агент</strong>, задайте уровни доступа хостам и включите <strong>Расследование</strong> в AI-панели. Каждый шаг с командой и выводом виден. Политика хоста определяет, можно ли выполнять изменения и требуется ли подтверждение.</p>
+<h2>OpenClaw</h2>
+<p>Включите <strong>⊞ → OpenClaw</strong>. Для управления удалённым Gateway выберите <strong>Добавить сервер → SSH</strong>, проверьте статус и откройте <strong>Агенты → Открыть чат</strong>. Подключение модели, несколько серверов и собственные навыки описаны в <a href="module-openclaw.html">руководстве OpenClaw</a>.</p>
 <h2>Файлы, IDE и мониторинг</h2>
 <figure><a href="../img/ru/code.jpg" target="_blank" rel="noopener"><img src="../img/ru/code.jpg" alt="Редактор и панель git" loading="lazy" width="2160" height="1350"></a><figcaption>Редактор и панель git · нажмите для увеличения</figcaption></figure>
 <p>В <strong>IDE</strong> откройте папку проекта: дерево файлов, редактор, поиск <code>Ctrl+Shift+F</code>, git-панель и консоль работают в контексте выбранного проекта. Для <code>.gitlab-ci.yml</code> и GitHub Actions доступен граф пайплайна. Он разбирает локальные файлы, поэтому сведения сервера CI могут отсутствовать.</p>

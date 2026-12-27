@@ -42,6 +42,7 @@
 - [gopass](module-gopass.md)
 - [Passbolt](module-passbolt.md)
 - [ИИ-агент](module-agent.md)
+- [OpenClaw — серверы, модели, агенты и чат](module-openclaw.md)
 - [MikroTik](module-winbox.md)
 - [Настройки](module-settings.md)
 

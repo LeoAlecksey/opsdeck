@@ -24,6 +24,7 @@ const pages = [
   ["module-gopass", "gopass"],
   ["module-passbolt", "Passbolt"],
   ["module-agent", "ИИ-агент"],
+  ["module-openclaw", "OpenClaw"],
   ["module-winbox", "MikroTik"],
   ["module-settings", "Настройки"],
   ["reference", "Установка, сборка и технический справочник"],
@@ -48,6 +49,7 @@ const esc = s => s.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll
 mkdirSync("site/wiki", { recursive: true });
 for (const [name, label] of pages) {
   const source = readFileSync(`docs/wiki/${name}.md`, "utf8")
+    .replaceAll('"../../site/img/', '"../img/')
     .replaceAll(/\]\(README\.md\)/g, "](index.html)")
     .replaceAll(/\]\(getting-started\.md\)/g, "](getting-started.html)")
     .replaceAll(/\]\(connections\.md\)/g, "](connections.html)")
