@@ -5,7 +5,7 @@ import { newLife } from "./life";
 type Turn = { session: string; agent: string; question: string; answer: string; model: string; seconds: number };
 type Agent = { id: string; name?: string; model?: string };
 type Pending = { agent: string; message: string; start: number };
-type Room = { agent: string; session: string; turns: Turn[]; agents: Agent[]; selected: Map<string,string>; drafts: Map<string,string>; pending: Map<string,Pending>; errors: Map<string,string> };
+type Room = { agent: string; session: string; turns: Turn[]; agents: Agent[]; selected: Map<string,string>; drafts: Map<string,{agent:string; text:string}>; pending: Map<string,Pending>; errors: Map<string,string> };
 
 function fresh(): Room {
   return { agent:"",session:"",turns:[],agents:[],selected:new Map(),drafts:new Map(),pending:new Map(),errors:new Map() };
@@ -37,24 +37,42 @@ export function openClawChat(host: HTMLElement) {
     }
   }
 
-  function draw(room: Room) {
-    if (!visible(room)) return;
-    const {agent,session,agents,turns}=room;
-    const pending=room.pending.get(session);
-    const rows=turns.filter(x=>x.session===session && x.agent===agent);
+  function listThreads(room: Room) {
+    const {agent,session,turns}=room;
+    const query=q<HTMLInputElement>(".oc-search").value.trim().toLowerCase();
+    const matches=new Set<string>();
     const threads=new Map<string,string>();
     for (const v of turns) if (v.agent===agent) {
+      if (query && (v.question.toLowerCase().includes(query) || v.answer.toLowerCase().includes(query))) matches.add(v.session);
       const title=threads.get(v.session)||v.question;
       threads.delete(v.session);
       threads.set(v.session,title);
     }
     for (const [key,v] of room.pending) if (v.agent===agent && !threads.has(key)) threads.set(key,v.message);
+    for (const [key,draft] of room.drafts) {
+      if (draft.agent===agent && !threads.has(key)) threads.set(key,draft.text);
+    }
+    const items=[...threads].reverse().filter(([key,text])=>!query || matches.has(key)
+      || text.toLowerCase().includes(query) || room.drafts.get(key)?.text.toLowerCase().includes(query)
+      || room.pending.get(key)?.message.toLowerCase().includes(query));
+    q(".oc-chat nav").innerHTML=items.map(([key,text])=>{
+      const prefix=room.pending.has(key)?"… ":room.drafts.has(key)?"Черновик · ":"";
+      return `<button data-chat="thread" data-session="${esc(key)}" aria-pressed="${key===session}" data-no-i18n>${prefix}${esc(text.slice(0,80))}</button>`;
+    }).join("") || (query?'<span class="muted">Совпадений нет</span>':"");
+  }
+
+  function draw(room: Room) {
+    if (!visible(room)) return;
+    const {agent,session,agents,turns}=room;
+    const pending=room.pending.get(session);
+    const rows=turns.filter(x=>x.session===session && x.agent===agent);
     const model=agents.find(a=>a.id===agent)?.model;
     const question=(text:string)=>`<article class="oc-user"><b>Ваше сообщение</b><div data-no-i18n>${esc(text)}</div></article>`;
     q(".oc-chat").innerHTML=`<aside>
       <label>Агент<select class="oc-agent">${agents.map(a=>`<option value="${esc(a.id)}" ${a.id===agent?"selected":""}>${esc(a.name||a.id)}</option>`).join("")}</select></label>
       <button data-chat="new">＋ Новый диалог</button>
-      <nav>${[...threads].reverse().map(([key,text])=>`<button data-chat="thread" data-session="${esc(key)}" aria-pressed="${key===session}" data-no-i18n>${room.pending.has(key)?"… ":""}${esc(text.slice(0,80))}</button>`).join("")}</nav>
+      <input class="oc-search" type="search" placeholder="Поиск по диалогам" aria-label="Поиск по диалогам">
+      <nav></nav>
     </aside><div class="oc-conversation">
       <header><strong data-no-i18n>${esc(agent)}</strong><span class="muted" data-no-i18n>${esc(model)}</span>
       ${rows.length && !pending?'<button class="ghost" data-chat="forget">Удалить из истории</button>':""}</header>
@@ -70,7 +88,8 @@ export function openClawChat(host: HTMLElement) {
       <div class="row"><span class="muted">Enter — отправить, Shift+Enter — новая строка</span>
       ${pending?'<button data-chat="cancel">Прервать ожидание</button>':'<button class="primary" data-chat="send">Отправить</button>'}</div></div>
     </div>`;
-    field().value=room.drafts.get(session)||"";
+    field().value=room.drafts.get(session)?.text||"";
+    listThreads(room);
     const log=q(".oc-transcript");
     log.scrollTop=log.scrollHeight;
     tick();
@@ -89,7 +108,7 @@ export function openClawChat(host: HTMLElement) {
       room.turns.push(turn);
       if (room.turns.length>200) room.turns.shift();
     } catch (err) {
-      if (!room.drafts.get(session)) room.drafts.set(session,message);
+      if (!room.drafts.get(session)) room.drafts.set(session,{agent,text:message});
       room.errors.set(session,String(err));
     } finally {
       room.pending.delete(session);
@@ -98,8 +117,7 @@ export function openClawChat(host: HTMLElement) {
         draw(room);
         if (typing) field().focus();
       } else if (visible(room) && room.agent===agent) {
-        const thread=[...host.querySelectorAll<HTMLElement>("[data-session]")].find(el=>el.dataset.session===session);
-        if (thread) thread.textContent=thread.textContent?.replace(/^… /,"") || "";
+        listThreads(room);
       }
     }
   }
@@ -137,7 +155,13 @@ export function openClawChat(host: HTMLElement) {
   });
   life.on(host,"input",e=>{
     const room=active();
-    if (room && e.target===field()) room.drafts.set(room.session,field().value);
+    if (!room) return;
+    if (e.target===field()) {
+      const text=field().value;
+      if (text.trim()) room.drafts.set(room.session,{agent:room.agent,text});
+      else room.drafts.delete(room.session);
+    } else if (e.target!==q(".oc-search")) return;
+    listThreads(room);
   });
   life.on<KeyboardEvent>(host,"keydown",e=>{
     const room=active();

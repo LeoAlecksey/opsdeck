@@ -1924,6 +1924,8 @@ textarea:focus-visible, input[type=checkbox]:focus-visible, input[type=radio]:fo
 .oc-chat aside, .oc-conversation { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 .oc-chat aside { padding: 14px; gap: 12px; background: var(--panel); border-right: 1px solid var(--border); }
 .oc-chat aside select { margin-top: 6px; width: 100%; }
+.oc .page-head h2 .oc-icon { vertical-align: middle; }
+.oc-search { min-width: 0; width: 100%; grid-column: 1 / -1; }
 .oc-chat nav { overflow: auto; }
 .oc-chat nav button { display: block; width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left; background: transparent; border: 0; }
 .oc-chat nav button[aria-pressed=true] { color: var(--accent); background: var(--panel-hover); }

@@ -128,6 +128,10 @@ test("chat keeps agent sessions separate, escapes output and restores history", 
   await oc.locator(".oc-agent").selectOption("demo");
   await oc.locator("[data-chat=new]").click();
   await input.fill("other");
+  await oc.locator("[data-chat=new]").click();
+  await expect(input).toHaveValue("");
+  await oc.getByText("Черновик · other").click();
+  await expect(input).toHaveValue("other");
   await oc.locator(".oc-agent").selectOption("main");
   await oc.locator(".oc-agent").selectOption("demo");
   await expect(input).toHaveValue("other");
@@ -137,6 +141,18 @@ test("chat keeps agent sessions separate, escapes output and restores history", 
   await oc.locator("[data-key=overview]").click();
   await oc.locator("[data-key=chat]").click();
   await expect(oc.locator("[data-chat=thread]")).toHaveCount(2);
+  const search=oc.locator(".oc-search");
+  await search.fill("DEMO NeXt");
+  await expect(oc.locator("[data-chat=thread]")).toHaveCount(1);
+  await expect(oc.locator("[data-chat=thread]")).toContainText("<img src=x>");
+  await search.fill("несуществующий");
+  await expect(oc.locator("nav")).toContainText("Совпадений нет");
+  await search.fill("");
+  await expect(oc.locator("[data-chat=thread]")).toHaveCount(2);
+  for (const icon of [oc.locator("h2 .oc-icon"), page.locator("#sidebar [data-view=openclaw] .oc-icon")]) {
+    await expect(icon).toBeVisible();
+    expect(await icon.evaluate(el=>getComputedStyle(el).stroke===getComputedStyle(el.parentElement!).color)).toBe(true);
+  }
   await oc.locator("[data-chat=forget]").click();
   await page.locator("dialog.ask button[value=ok]").click();
   await expect(oc.locator("[data-chat=thread]")).toHaveCount(1);

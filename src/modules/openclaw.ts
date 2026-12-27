@@ -1,3 +1,4 @@
+import { openClawIcon } from "./openclaw-icon";
 import { openClawChat } from "./openclaw-chat";
 import { helpBtn } from "./help-btn";
 import { invoke } from "./ipc";
@@ -32,7 +33,7 @@ export function mountOpenClaw(root: HTMLElement) {
   let tab = "overview", disposed = false, busy = false;
   const states = new Map<string, Status>();
   const current = () => all.profiles.find(p => p.id === all.active);
-  root.innerHTML = `<div class="page oc"><div class="page-head"><h2>OpenClaw</h2>
+  root.innerHTML = `<div class="page oc"><div class="page-head"><h2>${openClawIcon(32)} OpenClaw</h2>
     <div class="row"><select aria-label="Сервер OpenClaw"></select>${button("new", "Добавить сервер", "", true)}${helpBtn("openclaw")}</div></div>
     <div class="oc-tabs row"></div><div class="oc-content"></div><div class="oc-feedback" role="status"></div>
     <dialog><form></form></dialog></div>`;
