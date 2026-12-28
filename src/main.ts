@@ -1,3 +1,4 @@
+import { openClawIcon } from "./modules/openclaw-icon";
 import "./modules/appearance";
 import "@xterm/xterm/css/xterm.css";
 import "./styles.css";
@@ -57,6 +58,7 @@ const views: View[] = [
   { id: "gopass", svg: icon("key", 20), title: "gopass", mount: (el) => import("./modules/gopass").then((m) => m.mountGopass(el)), lazy: true },
   { id: "winbox", svg: icon("router", 20), title: "MikroTik / WinBox", mount: (el) => import("./modules/mikrotik").then((m) => m.mountMikrotik(el)), lazy: true },
   { id: "agent", svg: icon("sparkles", 20), title: "ИИ-агент", mount: (el) => import("./modules/aiagent").then((m) => m.mountAiAgent(el)), lazy: true },
+  { id: "openclaw", svg: openClawIcon(20), title: "OpenClaw", mount: (el) => import("./modules/openclaw").then((m) => m.mountOpenClaw(el)), lazy: true },
   { id: "settings", svg: icon("settings", 20), title: "Настройки", mount: (el) => import("./modules/settings").then((m) => m.mountSettings(el)), bottom: true, lazy: true },
 ];
 

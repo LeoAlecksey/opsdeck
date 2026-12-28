@@ -1,5 +1,7 @@
 # Локальный ИИ и OpenCode
 
+Для работы с Gateway и чатами агентов откройте [отдельный модуль OpenClaw](module-openclaw.md). Он работает независимо от расследований OpsDeck.
+
 [← Wiki](README.md)
 
 OpsDeck AI и OpenCode настраиваются отдельно. **OpsDeck AI** использует модель из **⚙ → Локальный ИИ**. **OpenCode** запускается как программа `opencode` в AI-панели и читает собственный `opencode.json`. Сервер, указанный в OpsDeck, автоматически в OpenCode не передаётся.

@@ -193,10 +193,25 @@ pub(crate) static SETTINGS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::n
 pub(crate) static KEYRING_CALLS: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
+#[cfg(target_os = "linux")]
+use keyring_core as keyring;
+
 fn entry(key: &str) -> Result<keyring::Entry, String> {
     #[cfg(test)]
     KEYRING_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    keyring::Entry::new(KEYRING_SERVICE, &crate::profile::keyring_key(crate::profile::current(), key)).map_err(err)
+    let user = crate::profile::keyring_key(crate::profile::current(), key);
+    #[cfg(target_os = "linux")]
+    {
+        // Match keyring 3's service, username and target, including on writes
+        // so older installations can still read credentials after a rollback.
+        let store: std::sync::Arc<keyring::CredentialStore> =
+            dbus_secret_service_keyring_store::Store::new().map_err(err)?;
+        keyring::Entry::new_in_store_with_modifiers(
+            &store, KEYRING_SERVICE, &user, &std::collections::HashMap::from([("target", "default")]),
+        ).map_err(err)
+    }
+    #[cfg(not(target_os = "linux"))]
+    keyring::Entry::new(KEYRING_SERVICE, &user).map_err(err)
 }
 
 pub fn secret_get(key: &str) -> Option<String> {

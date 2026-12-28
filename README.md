@@ -19,7 +19,7 @@
 2. Добавьте SSH-хост, kubeconfig или другое подключение в соответствующем разделе.
 3. Кнопка **!** открывает справку, **Ctrl+Shift+P** — палитру команд.
 
-[Первый запуск](docs/wiki/getting-started.md) · [Подключения](docs/wiki/connections.md) · [AI](docs/wiki/ai.md) · [Сайт](https://leoalecksey.github.io/opsdeck/)
+[Первый запуск](docs/wiki/getting-started.md) · [Подключения](docs/wiki/connections.md) · [AI](docs/wiki/ai.md) · [OpenClaw](docs/wiki/module-openclaw.md) · [Сайт](https://leoalecksey.github.io/opsdeck/)
 
 ## Участие и поддержка
 

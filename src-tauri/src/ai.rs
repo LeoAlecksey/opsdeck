@@ -14,6 +14,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -269,6 +270,11 @@ enum Selected {
     Custom(PathBuf),
 }
 
+/// Same context limit passed to llama-server on launch.
+pub(crate) fn local_context() -> u32 {
+    ctx_size(&choice())
+}
+
 fn choice() -> Choice {
     store::load_json(CHOICE_FILE).unwrap_or_default()
 }
@@ -324,6 +330,13 @@ pub struct AiState {
     installing: Mutex<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>>,
     /// the GPU did not start this session: run on the CPU (reset when acceleration is switched)
     gpu_failed: std::sync::atomic::AtomicBool,
+    /// держатели, которым локальный ИИ нужен прямо сейчас (запущенный OpenClaw Gateway):
+    /// держатель → закреплённый порт. Пока аренда есть, сервер не останавливается по простою,
+    /// а упавший сервер поднимается снова.
+    leases: Mutex<BTreeMap<String, u16>>,
+    lease_changed: tokio::sync::Notify,
+    /// запуск сервера только по одному: подсказка в терминале и сторож аренды не поднимут два.
+    start_lock: tokio::sync::Mutex<()>,
 }
 
 impl Drop for AiState {
@@ -994,16 +1007,64 @@ pub(crate) fn touch(app: &AppHandle) {
     }
 }
 
-pub(crate) async fn ensure_server(app: &AppHandle) -> Result<u16, String> {
+/// Есть ли уже всё для локального ИИ (движок и выбранная модель на диске), без запуска.
+pub(crate) fn local_ready() -> bool {
+    model_ready() && engine_dir().ok().and_then(|d| find_server(&d)).is_some()
+}
+
+/// Взять локальный ИИ в аренду для запущенного Gateway: порт закрепляется за профилем.
+pub(crate) fn acquire_lease(app: &AppHandle, holder: &str, port: u16) {
     let state = app.state::<AiState>();
+    state.leases.lock().unwrap().insert(holder.to_string(), port);
+    state.lease_changed.notify_one();
+}
+
+/// Отпустить аренду: сервер доживёт до обычной остановки по простою.
+pub(crate) fn release_lease(app: &AppHandle, holder: &str) {
+    let state = app.state::<AiState>();
+    if state.leases.lock().unwrap().remove(holder).is_some() {
+        touch(app);
+    }
+}
+
+pub(crate) fn has_lease(app: &AppHandle, holder: &str) -> bool {
+    app.state::<AiState>().leases.lock().unwrap().contains_key(holder)
+}
+
+pub(crate) fn lease_port(state: &AiState) -> Option<u16> {
+    state.leases.lock().unwrap().values().next().copied()
+}
+
+pub(crate) async fn ensure_server(app: &AppHandle) -> Result<u16, String> {
+    ensure_server_on(app, None).await
+}
+
+/// То же с закреплённым портом (его просит OpenClaw: адрес провайдера записан в openclaw.json).
+pub(crate) async fn ensure_server_on(app: &AppHandle, preferred_port: Option<u16>) -> Result<u16, String> {
+    let state = app.state::<AiState>();
+    let _starting = state.start_lock.lock().await;
+    let shared = lease_port(&state);
+    if shared.is_some() && preferred_port.is_some() && shared != preferred_port {
+        return Err("Другой Gateway уже использует локальный ИИ на другом порту".into());
+    }
+    let preferred_port = shared.or(preferred_port);
     {
         let mut g = state.server.lock().unwrap();
         if let Some(s) = g.as_mut() {
             if s.child.try_wait().ok().flatten().is_none() {
-                s.last_used = Instant::now();
-                return Ok(s.port);
+                if preferred_port.is_none_or(|p| s.port == p) {
+                    s.last_used = Instant::now();
+                    return Ok(s.port);
+                }
+                // сервер запущен на другом (свободном) порту, а провайдер OpenClaw смотрит
+                // на закреплённый: перезапускаем на нужном порту
+                if let Some(mut old) = g.take() {
+                    let _ = old.child.kill();
+                    let _ = old.child.wait();
+                }
+            } else {
+                *g = None; // it died: start again
             }
-            *g = None; // it died: start again
         }
     }
     let model = model_path()?;
@@ -1013,9 +1074,9 @@ pub(crate) async fn ensure_server(app: &AppHandle) -> Result<u16, String> {
     let gpu = use_gpu() && !state.gpu_failed.load(std::sync::atomic::Ordering::Relaxed);
     let bin = engine_dir().ok().and_then(|d| find_server(&d)).ok_or("локальный ИИ не установлен — ⚙ Настройки → Локальный ИИ")?;
     if !gpu {
-        return launch(app, &bin, &model, Device::Default).await;
+        return launch(app, &bin, &model, Device::Default, preferred_port).await;
     }
-    match launch(app, &bin, &model, Device::Gpu).await {
+    match launch(app, &bin, &model, Device::Gpu, preferred_port).await {
         Ok(port) => Ok(port),
         Err(e) => {
             // the GPU did not work out (no driver, no device, too little video memory):
@@ -1023,7 +1084,7 @@ pub(crate) async fn ensure_server(app: &AppHandle) -> Result<u16, String> {
             log::warn!("ai: GPU start failed ({e}), falling back to CPU");
             state.gpu_failed.store(true, std::sync::atomic::Ordering::Relaxed);
             let cpu_bin = cpu_engine_dir().ok().and_then(|d| find_server(&d)).unwrap_or(bin);
-            let port = launch(app, &cpu_bin, &model, Device::Cpu).await.map_err(|e| {
+            let port = launch(app, &cpu_bin, &model, Device::Cpu, preferred_port).await.map_err(|e| {
                 format!("видеокарта недоступна, а на процессоре модель тоже не запустилась ({e}) — выберите «Процессор» в ⚙ → Локальный ИИ и нажмите «Установить»")
             })?;
             let _ = app.emit(events::AI_FALLBACK, ());
@@ -1042,11 +1103,18 @@ enum Device {
 }
 
 /// Start llama-server and wait until the model is loaded.
-async fn launch(app: &AppHandle, bin: &Path, model: &Path, device: Device) -> Result<u16, String> {
+async fn launch(app: &AppHandle, bin: &Path, model: &Path, device: Device, pinned_port: Option<u16>) -> Result<u16, String> {
     let state = app.state::<AiState>();
     // big models take a while to read from disk: ~15 s per GB on top of the base 90 s
     let load_limit = Duration::from_secs(90 + model.metadata().map(|m| m.len() / 1_073_741_824 * 15).unwrap_or(0));
-    let port = free_port()?;
+    let port = match pinned_port {
+        Some(p) => {
+            // закреплённый порт мог занять кто-то другой: говорим прямо, а не ждём, пока упадёт сервер
+            std::net::TcpListener::bind(("127.0.0.1", p)).map_err(|_| format!("порт {p} для локального ИИ уже занят другой программой"))?;
+            p
+        }
+        None => free_port()?,
+    };
     let threads = std::thread::available_parallelism().map(|n| n.get().clamp(2, 8)).unwrap_or(4);
     let mut cmd = Command::new(bin);
     cmd.arg("-m")
@@ -1057,6 +1125,15 @@ async fn launch(app: &AppHandle, bin: &Path, model: &Path, device: Device) -> Re
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    // Large CPU models otherwise allocate four concurrent slots plus up to 8 GiB of
+    // saved prompts. Keep a single warm slot and let llama-server queue other callers.
+    if !matches!(device, Device::Gpu) && cfg!(not(target_os = "macos"))
+        && model.metadata().is_ok_and(|m| m.len() >= 8 * 1024 * 1024 * 1024)
+    {
+        let available = std::thread::available_parallelism().map_or(threads, usize::from);
+        let batch = sysinfo::System::physical_core_count().unwrap_or(threads).min(available).clamp(1, 16);
+        cmd.args(["--parallel", "1", "--cache-ram", "512", "--threads-batch", &batch.to_string()]);
+    }
     match device {
         // as many layers as fit in video memory (llama.cpp's --fit is on by default)
         Device::Gpu => cmd.args(["-ngl", "auto"]),
@@ -1094,18 +1171,58 @@ async fn launch(app: &AppHandle, bin: &Path, model: &Path, device: Device) -> Re
 /// On app exit: Tauri does not drop managed state, so stop llama-server explicitly
 /// (otherwise it would keep running and holding ~1.5 GB after OpsDeck is closed).
 pub fn shutdown(app: &AppHandle) {
-    if let Some(mut s) = app.state::<AiState>().server.lock().unwrap().take() {
+    let state = app.state::<AiState>();
+    state.leases.lock().unwrap().clear();
+    if let Some(mut s) = state.server.lock().unwrap().take() {
         let _ = s.child.kill();
         let _ = s.child.wait();
-    }
+    };
 }
 
-/// Background: stop the server after IDLE_STOP without requests.
+/// Background: stop the server after IDLE_STOP without requests. Пока сервер нужен OpenClaw
+/// (аренда), он не засыпает: при падении поднимается снова на закреплённом порту.
 pub fn spawn_idle_stop(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
+        let mut last_retry_log: Option<Instant> = None;
         loop {
-            tokio::time::sleep(Duration::from_secs(60)).await;
+            let leased = {
+                let state = app.state::<AiState>();
+                lease_port(&state).is_some()
+            };
             let state = app.state::<AiState>();
+            let delay = Duration::from_secs(if leased { 3 } else { 60 });
+            let _ = tokio::time::timeout(delay, state.lease_changed.notified()).await;
+            if let Some(port) = lease_port(&state) {
+                let alive = {
+                    let mut g = state.server.lock().unwrap();
+                    if let Some(s) = g.as_mut().filter(|s| s.port == port) {
+                        if matches!(s.child.try_wait(), Ok(None)) {
+                            s.last_used = Instant::now();
+                            true
+                        } else {
+                            *g = None;
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                };
+                if alive {
+                    continue;
+                }
+                if tauri::async_runtime::spawn_blocking(local_ready).await.unwrap_or(false) {
+                    match ensure_server_on(&app, Some(port)).await {
+                        Ok(_) => last_retry_log = None,
+                        Err(e) => {
+                            if last_retry_log.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
+                                log::warn!("ai: не удалось поднять сервер для OpenClaw: {e}");
+                                last_retry_log = Some(Instant::now());
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
             let mut g = state.server.lock().unwrap();
             if g.as_ref().is_some_and(|s| s.last_used.elapsed() > IDLE_STOP) {
                 if let Some(mut s) = g.take() {

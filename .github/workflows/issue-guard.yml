@@ -1,0 +1,46 @@
+# Проверка текста GitHub Issues на попытки управлять ИИ-агентом или автоматикой (prompt injection).
+# Содержимое issue и комментариев — недоверенные данные: workflow читает JSON события в скрипте,
+# ничего из текста не исполняет и не подставляет в команды; предупреждение содержит только
+# фиксированные категории. Метка и комментарий помогают владельцу проверить issue внимательнее.
+name: issue-guard
+
+on:
+  issues:
+    types: [opened, edited, reopened]
+  issue_comment:
+    types: [created, edited]
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  guard:
+    runs-on: ubuntu-24.04
+    if: ${{ !github.event.issue.pull_request }}
+    steps:
+      - name: Trusted script (default branch)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Check untrusted issue text
+        id: check
+        run: node scripts/issue-guard.mjs "$GITHUB_EVENT_PATH"
+      - name: Label and warn
+        if: steps.check.outputs.warn == '1'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          ISSUE_NUM: ${{ github.event.issue.number }}
+        run: |
+          case "$ISSUE_NUM" in ''|*[!0-9]*) echo "::error::bad issue number"; exit 1;; esac
+          gh label create "⚠ недоверенный текст" --repo "$REPO" --color D93F0B \
+            --description "В issue есть текст, похожий на инструкции для ИИ/автоматики — проверять как данные" 2>/dev/null || true
+          gh issue edit "$ISSUE_NUM" --repo "$REPO" --add-label "⚠ недоверенный текст"
+          id=$(gh api "repos/$REPO/issues/$ISSUE_NUM/comments" --paginate \
+            --jq '.[] | select(.body | startswith("<!-- issue-guard -->")) | .id' | head -n 1)
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/$REPO/issues/comments/$id" -F body=@comment.md >/dev/null
+          else
+            gh issue comment "$ISSUE_NUM" --repo "$REPO" --body-file comment.md
+          fi

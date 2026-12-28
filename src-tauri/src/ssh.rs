@@ -60,11 +60,14 @@ fn default_auth() -> String {
     "key".into()
 }
 
-#[derive(Serialize, Default)]
+#[derive(Serialize, Clone, Default)]
 pub struct ConfigHost {
     /// effective values as ssh resolves them (`ssh -G alias`): user, hostname, port, identity
     effective: Option<Effective>,
     alias: String,
+    /// first valid alias of its `Host` line: only these are shown in the list
+    #[serde(skip)]
+    primary: bool,
     /// from ssh_groups.json, else from a `# group: …` comment right above the Host line
     group: String,
     hostname: String,
@@ -239,6 +242,7 @@ fn parse_config_text_internal(
         match key.as_str() {
             "host" => {
                 current.clear();
+                let mut first_valid = true;
                 for alias in value.split_whitespace() {
                     let alias = alias.trim_matches('"');
                     if alias.is_empty()
@@ -248,8 +252,12 @@ fn parse_config_text_internal(
                     {
                         continue;
                     }
+                    let primary = std::mem::take(&mut first_valid);
                     if let Some(idx) = out.iter().position(|h| h.alias == alias) {
                         current.push(idx);
+                        if primary {
+                            out[idx].primary = true;
+                        }
                         if out[idx].group.is_empty() && !comment_group.is_empty() {
                             out[idx].group = comment_group.clone();
                         }
@@ -258,6 +266,7 @@ fn parse_config_text_internal(
                         out.push(ConfigHost {
                             alias: alias.into(),
                             group: comment_group.clone(),
+                            primary,
                             ..Default::default()
                         });
                     }
@@ -501,12 +510,20 @@ where
     results
 }
 
+/// Only the first valid alias of each `Host` line is shown; extra aliases remain in the parsed
+/// config so `ssh_connect`, `probe_args` and group renames still recognise them.
+fn primary_hosts(mut list: Vec<ConfigHost>) -> Vec<ConfigHost> {
+    list.retain(|h| h.primary);
+    list
+}
+
 #[tauri::command]
 pub async fn ssh_list() -> Result<SshList, String> {
     let hosts = load()?;
     let groups: HashMap<String, String> = store::load_json(GROUPS_FILE)?;
     let config = tauri::async_runtime::spawn_blocking(move || {
-        let (mut list, config_text) = read_config();
+        let (list, config_text) = read_config();
+        let mut list = primary_hosts(list);
         let aliases: Vec<String> = list.iter().map(|h| h.alias.clone()).collect();
         let effectives = effective_map(&aliases, config_text);
         for h in &mut list {
@@ -1014,8 +1031,11 @@ mod tests {
         parse_config_text_internal(main, Some(&dir), &mut out, &mut seen, &mut String::new(), 0);
         let names: Vec<&str> = out.iter().map(|h| h.alias.as_str()).collect();
         assert_eq!(names, ["db-1", "stage-1", "stage-2", "web-1"], "only *.conf, in order; the loop back to main is cut");
+        let visible: Vec<String> = primary_hosts(out.clone()).into_iter().map(|h| h.alias).collect();
+        assert_eq!(visible, ["db-1", "stage-1", "web-1"], "one row per Host line: only the first alias");
         let db = &out[0];
         assert_eq!((db.group.as_str(), db.hostname.as_str(), db.proxy_command.as_str()), ("prod", "10.0.0.5", "ssh -W %h:%p bastion"), "a trailing comment is not part of the value");
+        assert_eq!(out[2].user, "deploy", "the hidden alias keeps the settings of its Host line");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1123,10 +1143,13 @@ host lower
         let hosts = parse_config_text(CONFIG);
         let names: Vec<_> = hosts.iter().map(|h| h.alias.as_str()).collect();
         assert_eq!(names, ["bastion", "bastion-alt", "app-1", "lower"], "patterns are skipped");
+        let visible: Vec<_> = primary_hosts(hosts.clone()).into_iter().map(|h| h.alias).collect();
+        assert_eq!(visible, ["bastion", "app-1", "lower"], "only the first alias of Host bastion bastion-alt is shown");
         let b = &hosts[0];
         assert_eq!((b.hostname.as_str(), b.user.as_str(), b.port.as_str()), ("bastion.example.com", "ops", "2222"));
         assert_eq!(b.group, "prod", "# group: comment above Host");
         assert_eq!(hosts[1].hostname, "bastion.example.com", "settings apply to every alias of the line");
+        assert_eq!(hosts[1].user, "ops", "hidden aliases remain fully parsed for connect and groups");
         assert_eq!(hosts[1].group, "prod");
         let app = &hosts[2];
         assert_eq!(app.hostname, "198.51.100.11", "key=value form");
@@ -1135,6 +1158,18 @@ host lower
         assert_eq!(app.group, "", "the group comment is used once");
         assert_eq!(hosts[3].hostname, "lower.example.com", "keywords are case-insensitive");
         assert_eq!(hosts[3].user, "", "Match blocks do not leak into the next Host");
+
+        let first_valid = parse_config_text("Host *.internal backup backup-alt\n  User ops\nHost backup third\n  HostName 198.51.100.4\n");
+        assert_eq!(
+            first_valid.iter().map(|h| h.alias.as_str()).collect::<Vec<_>>(),
+            ["backup", "backup-alt", "third"],
+            "all valid aliases stay available"
+        );
+        assert_eq!(
+            primary_hosts(first_valid).iter().map(|h| h.alias.as_str()).collect::<Vec<_>>(),
+            ["backup"],
+            "the first valid alias stays the only visible row even on a repeated Host line"
+        );
     }
 
     fn fake(alias: &str) -> Option<Effective> {
