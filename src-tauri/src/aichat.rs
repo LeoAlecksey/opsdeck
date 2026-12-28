@@ -225,8 +225,10 @@ pub async fn ai_chat(
     hosts: Option<Vec<String>>,
     // вкладка чата привязана к серверу (#97)
     server: Option<String>,
+    local_only: Option<bool>,
 ) -> Result<(), String> {
     let provider = match &hosts {
+        _ if local_only == Some(true) => AiProvider::Local,
         Some(_) => ai::agent_provider(&crate::agent::load_policy().model),
         None => ai::provider_for(&settings::current().await),
     };

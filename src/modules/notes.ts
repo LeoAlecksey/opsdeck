@@ -3,7 +3,7 @@ import { t as i18nT } from "../i18n";
 import { helpBtn } from "./help-btn";
 import { icon } from "./icons";
 import { invoke } from "./ipc";
-import { marked } from "marked";
+import { Marked } from "marked";
 import DOMPurify from "dompurify";
 import { listen } from "@tauri-apps/api/event";
 import { IDE_OPEN_FILE } from "./events";
@@ -40,10 +40,20 @@ type NotesKept = {
 let keptNotes: NotesKept | null = null;
 
 /** [[Note]] / [[Note|alias]] → links handled by the click handler below. */
-function wikilinks(md: string): string {
-  return md.replace(/\[\[([^\]|#]+)(#[^\]|]*)?(\|([^\]]+))?\]\]/g, (_m, target: string, _h, _a, alias?: string) =>
-    `[${alias ?? target}](#note:${encodeURIComponent(target.trim())})`);
-}
+const noteMarkdown = new Marked({
+  extensions: [{
+    name: "wikilink",
+    level: "inline",
+    start: src => src.indexOf("[["),
+    tokenizer(src) {
+      const match = /^\[\[([^\]|#]+)(#[^\]|]*)?(?:\|([^\]]+))?\]\]/.exec(src);
+      if (match) return { type: "wikilink", raw: match[0], target: match[1].trim(), label: match[3] ?? match[1] };
+    },
+    renderer(token) {
+      return `<a href="#note:${encodeURIComponent(token.target)}">${esc(token.label)}</a>`;
+    },
+  }],
+});
 
 export function mountNotes(root: HTMLElement) {
   const restored = keptNotes;
@@ -68,6 +78,7 @@ export function mountNotes(root: HTMLElement) {
       <div class="notes-bar">
         <div class="notes-document-title"><strong class="note-path muted">${i18nT("выберите заметку")}</strong><span class="dirty" hidden title="Есть несохранённые изменения">●</span></div>
         <div class="notes-actions">
+        <button class="ghost" data-a="format" title="Форматирование">Aa ▾</button>
         <button class="ghost" data-a="task" disabled title="Вставить задачу: срок, напоминание, приоритет, теги">${icon("plus", 16)} Задача</button>
         <div class="seg"><button data-m="edit">Редактор</button><button data-m="view">Просмотр</button></div>
         <button class="ghost" data-a="mention" disabled></button>
@@ -445,10 +456,45 @@ export function mountNotes(root: HTMLElement) {
     window.dispatchEvent(new Event("tasks-changed"));
   });
 
+  $("[data-a=format]").onclick = (e) => {
+    if (!current) return;
+    const path = current;
+    const { selectionStart: a, selectionEnd: b, value } = editor;
+    const selected = value.slice(a, b);
+    const insert = (before: string, after: string, text = selected, block = false) => {
+      if (current !== path || editor.value !== value) return;
+      if (block) {
+        if (a && value[a - 1] !== "\n") before = "\n\n" + before;
+        after += "\n\n";
+      }
+      setMode("edit");
+      editor.setRangeText(before + text + after, a, b, "end");
+      editor.setSelectionRange(a + before.length, a + before.length + text.length);
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    popupMenu((e.currentTarget as HTMLElement).getBoundingClientRect(), [
+      [i18nT("Жирный"), () => insert("**", "**")],
+      [i18nT("Подчёркнутый"), () => insert("<u>", "</u>")],
+      [i18nT("Курсив"), () => insert("*", "*")],
+      [i18nT("Блок кода"), async () => {
+        const lang = await ask(i18nT("Блок кода"), i18nT("Язык подсветки"), { input: "", placeholder: "bash, python, sql, yaml…" });
+        if (lang === null) return;
+        const fence = "`".repeat(Math.max(3, ...Array.from(selected.matchAll(/`+/g), m => m[0].length + 1)));
+        insert(fence + (lang.trim().match(/^[\w+#.-]+/)?.[0] ?? "") + "\n", "\n" + fence, selected, true);
+      }],
+      [i18nT("Таблица"), () => insert("| ", " | B |\n| --- | --- |\n|   |   |\n|   |   |", selected.replace(/\|/g, "\\|").replace(/\n/g, "<br>") || "A", true)],
+    ]);
+  };
+
   function render() {
     // the front matter (tags: …) is shown as chips above the note, not as text
     const body = editor.value.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "");
-    view.innerHTML = DOMPurify.sanitize(marked.parse(wikilinks(body), { async: false }) as string);
+    view.innerHTML = DOMPurify.sanitize(noteMarkdown.parse(body, { async: false }) as string);
+    if (view.querySelector("pre > code[class*=language-]")) {
+      void import("./note-highlight").then(({ highlightNote }) => {
+        if (!gone) view.querySelectorAll<HTMLElement>("pre > code").forEach(highlightNote);
+      });
+    }
     // task checkboxes are clickable here (marked renders them disabled)
     view.querySelectorAll<HTMLInputElement>("input[type=checkbox]").forEach((b) => { b.disabled = false; b.closest("li")?.classList.add("task-li"); });
     // блоки кода — с кнопкой «скопировать»: команды из заметок обычно и нужны, чтобы их вставить

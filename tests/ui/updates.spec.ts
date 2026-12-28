@@ -42,3 +42,15 @@ test.describe("startup check on", () => {
     expect((await app.calls("log_ui")).some((c) => String(c.args.message).includes("сеть недоступна"))).toBe(true);
   });
 });
+
+test.describe("automatic installation", () => {
+  test.use({ demo: { overrides: { settings_get: { ...settings, update_auto_install: true, update_auto_check: false }, update_check: newer, update_notice: { version: "0.5.0", notes: "Что изменилось" } } } });
+  test("shows release notes and stages the next release without restarting", async ({ app, page }) => {
+    await expect(page.locator(".update-notice")).toContainText("Что изменилось");
+    await page.locator(".update-notice button").click();
+    await app.view("settings");
+    await expect(page.locator(".upd-result")).toContainText("установится при выходе", { timeout: 12000 });
+    expect((await app.called("update_prepare")).args.version).toBe(newer.version);
+    expect(await app.calls("update_install")).toHaveLength(0);
+  });
+});

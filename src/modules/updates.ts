@@ -1,4 +1,4 @@
-import { locale } from "../i18n";
+import { locale, t } from "../i18n";
 import { invoke } from "./ipc";
 import { listen } from "@tauri-apps/api/event";
 import { UPDATE_PROGRESS } from "./events";
@@ -8,6 +8,52 @@ type UpdateInfo = { current: string; available: boolean; version?: string; notes
 type Release = { version: string; date: string | null; notes: string; withdrawn: boolean; installable: boolean };
 
 let last: UpdateInfo | null = null;
+
+let automatic = false;
+let prepared = "";
+let downloading = false;
+
+export function startUpdates() {
+  invoke<{ version?: string; notes?: string; error?: string } | null>("update_notice").then(n => {
+    if (!n) return;
+    const dlg = document.createElement("dialog");
+    dlg.className = "ask update-notice";
+    dlg.innerHTML = `<form method="dialog"><h3>${esc(n.error ? t("Ошибка обновления") : t("Установлена версия") + " " + n.version)}</h3>
+      <pre class="upd-notes">${esc(n.error || n.notes || t("Описание изменений — на странице релиза на GitHub."))}</pre>
+      <div class="actions"><button class="primary">OK</button></div></form>`;
+    dlg.addEventListener("close", () => dlg.remove(), { once: true });
+    document.body.append(dlg);
+    dlg.showModal();
+  }).catch(e => logUi("warn", String(e)));
+
+  const refresh = async (startup = false) => {
+    const s = await invoke<{ update_auto_check: boolean; update_auto_install: boolean }>("settings_get");
+    const enabled = !!s.update_auto_install;
+    const changed = automatic !== enabled;
+    automatic = enabled;
+    if (!enabled && changed) {
+      prepared = "";
+      if (last) window.dispatchEvent(new CustomEvent("update-info", { detail: last }));
+    }
+    if ((startup && s.update_auto_check) || (enabled && (startup || changed))) await checkUpdates(true);
+  };
+  setTimeout(() => refresh(true).catch(() => {}), 8000);
+  window.addEventListener("settings-changed", () => refresh().catch(() => {}));
+  setInterval(() => { if (automatic) void checkUpdates(true); }, 4 * 3600_000);
+}
+
+async function prepare(u: UpdateInfo) {
+  if (downloading || !u.version || prepared === u.version) return;
+  downloading = true;
+  try {
+    if (await invoke<boolean>("update_prepare", { version: u.version }) && automatic) {
+      prepared = u.version;
+      if (last) window.dispatchEvent(new CustomEvent("update-info", { detail: last }));
+    }
+  } catch (e) {
+    window.dispatchEvent(new CustomEvent("update-error", { detail: String(e) }));
+  } finally { downloading = false; }
+}
 
 /** "↑" on the ⚙ button while a newer version is available. */
 function badge(on: boolean) {
@@ -20,8 +66,10 @@ function badge(on: boolean) {
 export async function checkUpdates(silent = false): Promise<UpdateInfo | null> {
   try {
     last = await invoke<UpdateInfo>("update_check");
+    if (!last.available || last.rollback || prepared !== last.version) prepared = "";
     badge(last.available);
-    if (last.available && silent) {
+    if (last.available && automatic && !last.rollback) void prepare(last);
+    else if (last.available && silent) {
       toast(last.rollback
         ? `Версия ${last.current} отозвана из-за критической ошибки — ⚙ Настройки → Обновления: вернуться на ${last.version}`
         : `Доступна OpsDeck ${last.version} — ⚙ Настройки → Обновления`, last.rollback ? "err" : "ok");
@@ -56,7 +104,7 @@ export function mountUpdates(el: HTMLElement) {
   const show = (u: UpdateInfo) => {
     $(".upd-cur").textContent = u.current;
     $(".upd-new").hidden = !u.available;
-    $(".upd-result").textContent = u.available ? "" : "✓ Это последняя версия";
+    $(".upd-result").textContent = u.available ? (prepared && prepared === u.version ? t("Обновление загружено и установится при выходе") : "") : "✓ Это последняя версия";
     $(".upd-new").classList.toggle("rollback", !!u.rollback);
     if (u.available) {
       const when = u.date ? ` от ${new Date(u.date * 1000).toLocaleDateString(locale())}` : "";

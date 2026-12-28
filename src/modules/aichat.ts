@@ -74,6 +74,7 @@ const BOOM = `<div class="ai-boom" aria-hidden="true">
 export type ChatTarget = { tab?: string; server?: { key: string; name: string } };
 
 export type ChatOpts = {
+  localOnly?: boolean;
   /** context sent with each question: of the bound terminal tab, else of the active one */
   context: (target?: ChatTarget) => { cwd?: string; shell?: string | null };
   /** puts a command into a terminal pane (no Enter): the bound tab's, else the active one */
@@ -184,7 +185,8 @@ export class LocalChat {
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); this.submit(); }
     });
     // режим расследования показываем, только если агент включён в своём разделе
-    invoke<Policy>("agent_policy")
+    if (opts.localOnly) this.el.querySelector<HTMLElement>(".ai-cbind")!.hidden = true;
+    else invoke<Policy>("agent_policy")
       .then((p) => { this.policy = p; this.el.querySelector<HTMLElement>(".ai-agent-mode")!.hidden = !p.enabled; })
       .catch(() => {});
     // список привязок собирается, когда его открывают: вкладки терминала и хосты меняются
@@ -217,6 +219,7 @@ export class LocalChat {
       const tab = this.tabs.find((t) => t.btn.contains(e.target as Node));
       if (tab) this.rename(tab);
     });
+    if (opts.localOnly) return;
     window.addEventListener("ai-chat-history", this.onHistoryPref);
     window.addEventListener("ai-chat-forget", this.onForget);
     if (chatHistoryEnabled()) {
@@ -387,7 +390,7 @@ export class LocalChat {
   // ----- сохранение (#100) -----
 
   private save() {
-    if (!chatHistoryEnabled()) return;
+    if (this.opts.localOnly || !chatHistoryEnabled()) return;
     clearTimeout(this.saveTimer);
     this.saveTimer = window.setTimeout(() => this.saveNow(), 500);
   }
@@ -395,7 +398,7 @@ export class LocalChat {
   private saveNow() {
     clearTimeout(this.saveTimer);
     this.saveTimer = 0;
-    if (!chatHistoryEnabled()) return;
+    if (this.opts.localOnly || !chatHistoryEnabled()) return;
     const chats: Saved = {
       // привязка к вкладке терминала после перезапуска не имеет смысла: вкладки будут другие
       tabs: this.tabs.map((x) => ({ id: x.id, title: x.title, named: x.named, server: x.bind?.kind === "server" ? { key: x.bind.key, name: x.bind.name } : null, entries: x.entries })),
@@ -616,7 +619,7 @@ export class LocalChat {
     const target = this.target(tab);
     const ctx = this.opts.context(target);
     try {
-      await invoke("ai_chat", { id, messages: modelHistory(tab.entries), cwd: ctx.cwd ?? null, shell: ctx.shell ?? null, server: target?.server?.name ?? null });
+      await invoke("ai_chat", { id, localOnly: this.opts.localOnly, messages: modelHistory(tab.entries), cwd: ctx.cwd ?? null, shell: ctx.shell ?? null, server: target?.server?.name ?? null });
     } catch (e) {
       out.classList.remove("pending");
       out.classList.add("error");

@@ -22,6 +22,7 @@ type Result = {
 
 const ENGINES: Record<string, { label: string; short: string; port: number; tlsPort?: number; db: string; dbHint: string; sample: string }> = {
   postgres: { label: "PostgreSQL", short: "PG", port: 5432, db: "База", dbHint: "postgres", sample: "SELECT now();" },
+  mssql: { label: "Microsoft SQL Server (MSSQL)", short: "MS", port: 1433, db: "База по умолчанию", dbHint: "master", sample: "SELECT @@VERSION;" },
   mysql: { label: "MySQL / MariaDB", short: "My", port: 3306, db: "База по умолчанию", dbHint: "необязательно", sample: "SHOW DATABASES;" },
   clickhouse: { label: "ClickHouse (HTTP)", short: "CH", port: 8123, tlsPort: 8443, db: "База по умолчанию", dbHint: "default", sample: "SELECT version();" },
   redis: { label: "Redis", short: "R", port: 6379, db: "Номер базы", dbHint: "0", sample: "INFO server" },
@@ -139,11 +140,12 @@ export function mountDb(root: HTMLElement) {
     form.querySelector<HTMLElement>("[data-s=passbolt]")!.hidden = a !== "passbolt";
     form.querySelector<HTMLElement>("[data-s=gopass]")!.hidden = a !== "gopass";
     form.querySelector<HTMLElement>("[data-s=password]")!.hidden = a !== "password";
-    f("username").placeholder = a === "keepass" ? "из записи KeePass" : a === "passbolt" ? "из записи Passbolt" : a === "gopass" ? "из записи gopass (user:)" : ({ postgres: "postgres", mysql: "root", clickhouse: "default", redis: "(ACL, необязательно)", mongodb: "" } as Record<string, string>)[f("engine").value];
+    f("username").placeholder = a === "keepass" ? "из записи KeePass" : a === "passbolt" ? "из записи Passbolt" : a === "gopass" ? "из записи gopass (user:)" : ({ postgres: "postgres", mssql: "SQL login", mysql: "root", clickhouse: "default", redis: "(ACL, необязательно)", mongodb: "" } as Record<string, string>)[f("engine").value];
     f("secret").placeholder = editing ? "оставьте пустым, чтобы не менять" : "";
     form.querySelector(".ro-hint")!.textContent = ({
       postgres: "PostgreSQL сам запрещает запись (default_transaction_read_only).",
       clickhouse: "ClickHouse сам запрещает запись (readonly=2).",
+      mssql: "MSSQL: фильтр SELECT. Для защиты от записи используйте логин с правами только на чтение.",
       mysql: "MySQL: сессия READ ONLY + выполняются только SELECT / SHOW / DESCRIBE / EXPLAIN.",
       redis: "Redis: выполняются только читающие команды (GET, HGETALL, SCAN, INFO…).",
       mongodb: "MongoDB: только find / aggregate без $out/$merge / count / distinct и читающие команды.",

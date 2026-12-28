@@ -1,4 +1,4 @@
-//! Databases panel: saved connections (PostgreSQL, MySQL/MariaDB, ClickHouse, Redis, MongoDB),
+//! Databases panel: saved connections (PostgreSQL, MSSQL, MySQL/MariaDB, ClickHouse, Redis, MongoDB),
 //! running queries and browsing the structure. Passwords come from KeePass or the OS keyring.
 //! "Read-only" profiles are enforced by the server where it can (PostgreSQL, ClickHouse) and by
 //! an allow-list of read statements/commands everywhere else.
@@ -20,6 +20,8 @@ use std::{
 };
 use tauri::State;
 
+mod mssql;
+
 const FILE: &str = "databases.json";
 /// Rows shown per result; the rest is dropped (the status line says so).
 const MAX_ROWS: usize = 1000;
@@ -33,7 +35,7 @@ pub struct DbProfile {
     pub name: String,
     #[serde(default)]
     pub group: String,
-    /// postgres | mysql | clickhouse | redis | mongodb
+    /// postgres | mssql | mysql | clickhouse | redis | mongodb
     pub engine: String,
     pub host: String,
     pub port: u16,
@@ -223,7 +225,7 @@ pub async fn db_save(state: State<'_, DbState>, profile: DbProfile, secret: Opti
         if !valid_host(&profile.host) {
             return Err("некорректный адрес".into());
         }
-        if !["postgres", "mysql", "clickhouse", "redis", "mongodb"].contains(&profile.engine.as_str()) {
+        if !["postgres", "mssql", "mysql", "clickhouse", "redis", "mongodb"].contains(&profile.engine.as_str()) {
             return Err("неизвестный тип базы".into());
         }
         if !profile.ca_file.is_empty() {
@@ -321,6 +323,7 @@ pub async fn db_test(
     let c = ctx(&kp, &pb, &tunnels, state.inner(), &id).await?;
     let q = match c.p.engine.as_str() {
         "postgres" => "SELECT version()",
+        "mssql" => "SELECT @@VERSION",
         "mysql" => "SELECT CONCAT(@@version_comment, ' ', VERSION())",
         "clickhouse" => "SELECT concat('ClickHouse ', version())",
         "redis" => "INFO server",
@@ -379,6 +382,7 @@ pub async fn db_tree(
     timed(TREE_TIMEOUT, async {
         match c.p.engine.as_str() {
             "postgres" => pg_tree(&c, &path).await,
+            "mssql" => mssql::tree(&c, &path).await,
             "mysql" => my_tree(&c, &path).await,
             "clickhouse" => ch_tree(&c, &path).await,
             "redis" => redis_tree(&c, &path).await,
@@ -394,6 +398,7 @@ async fn run(c: &Ctx<'_>, q: &str, db: Option<&str>) -> Result<QueryResult, Stri
     }
     match c.p.engine.as_str() {
         "postgres" => pg_query(c, q, db).await,
+        "mssql" => mssql::query(c, q, db).await,
         "mysql" => my_query(c, q, db).await,
         "clickhouse" => ch_query(c, q, db, &[]).await,
         "redis" => redis_query(c, q, db).await,

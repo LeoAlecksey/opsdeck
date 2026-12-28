@@ -9,6 +9,33 @@ test.describe("notes", () => {
     await expect(page.locator(".note-view")).toContainText("Перезапуск воркера shop");
   });
 
+  test("format selection, preview highlighted code and keep literal wiki brackets", async ({ page }) => {
+    await page.locator("[data-m=edit]").click();
+    const editor = page.locator(".note-editor");
+    const format = async (name: string) => {
+      await page.locator(".notes [data-a=format]").click();
+      await page.locator(".ctx-menu").getByText(name, { exact: true }).click();
+    };
+    await editor.fill("текст");
+    await editor.selectText();
+    await format("Жирный");
+    await expect(editor).toHaveValue("**текст**");
+    await format("Подчёркнутый");
+    await expect(editor).toHaveValue("**<u>текст</u>**");
+    await editor.fill("const a = [[1]];");
+    await editor.selectText();
+    await format("Блок кода");
+    await page.locator("dialog.ask input").fill("javascript");
+    await page.locator("dialog.ask button.primary").click();
+    await expect(editor).toHaveValue(/^```javascript\nconst a = \[\[1\]\];\n```/);
+    await editor.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(el.value.length, el.value.length));
+    await format("Таблица");
+    await page.locator("[data-m=view]").click();
+    await expect(page.locator(".note-view .tok-keyword")).toHaveText("const");
+    await expect(page.locator(".note-view pre code")).toHaveText("const a = [[1]];");
+    await expect(page.locator(".note-view table th")).toHaveCount(2);
+  });
+
   test("add a tag: it goes to the front matter and the note is saved", async ({ app, page }) => {
     await expect(page.locator(".note-tags")).toContainText("#runbook");
     await page.locator(".tag-in").fill("oncall");
@@ -388,4 +415,12 @@ test.describe("other sections", () => {
     await page.locator("[data-a=winbox]").click();
     expect((await app.called("mt_winbox")).args).toEqual({ id: "m1" });
   });
+});
+
+test("MSSQL profile uses SQL Server's default port", async ({ app, page }) => {
+  await app.view("db");
+  await page.locator(".db-side [data-a=add]").click();
+  await page.locator(".db-dialog [name=engine]").selectOption("mssql");
+  await expect(page.locator(".db-dialog [name=port]")).toHaveValue("1433");
+  await expect(page.locator(".db-dialog [name=username]")).toHaveAttribute("placeholder", "SQL login");
 });

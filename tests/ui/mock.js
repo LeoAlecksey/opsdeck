@@ -444,7 +444,7 @@ release:
       const ci = main ? gitlabCiMain : gitlabCi;
       return [{ path: ".gitlab-ci.yml", text: ci }, { path: ".gitlab/tests.yml", text: gitlabTests }];
     },
-    update_check: { available: false, version: "0.5.0", notes: "", date: "" }, releases_list: [],
+    update_notice: null, update_prepare: true, update_check: { available: false, version: "0.5.0", notes: "", date: "" }, releases_list: [],
     ai_status: { engine: true, model: true, running: true, installing: false, size: 5.9e9, download_size: 0, dir: "/home/demo/.local/share/opsdeck/ai", supported: true, model_title: "Мощная — Qwen3.5 9B" },
     ai_models: { selected: "qwen3.5-9b", custom_path: "", ram_total: 32 * GiB, gpu: true, gpu_supported: true, vulkan_found: true, metal: false, gpu_failed: false, ctx: 16384, ctx_options: [4096, 8192, 16384, 32768, 65536], models: [
       { id: "qwen2.5-coder-1.5b", title: "Лёгкая — Qwen2.5-Coder 1.5B", size: 1117320768, ram_gb: 4, installed: true },
