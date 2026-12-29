@@ -146,6 +146,7 @@ export class PtyTerminal {
   private disposed = false;
   private ro: ResizeObserver;
   onExit?: () => void;
+  onOutput?: (data: string) => void;
   /** What the backend actually started (a plain tab gets the shell chosen in Settings). */
   launched: Launched | null = null;
   /** Settles once pty_spawn has answered: with `launched`, or null when it failed. */
@@ -239,6 +240,7 @@ export class PtyTerminal {
   private async subscribe() {
     await this.listen<string>(ptyData(this.id), (e) => {
       const data = b64(e.payload);
+      this.onOutput?.(data);
       this.term.write(this.outHl.feed(data, this.hl.output), () => {
         // The reader pauses at a byte budget until xterm has parsed this chunk.
         invoke("pty_ack", { id: this.id, bytes: data.length }).catch(() => {});

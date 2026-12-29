@@ -6,3 +6,4 @@ test-results/
 playwright-report/
 /CLAUDE.md
 /update_arch.md
+/docs/articles/*

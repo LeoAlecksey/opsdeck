@@ -11,6 +11,7 @@ import { newLife } from "./life";
 import { terminalApi } from "./terminal";
 import { hclBalance } from "./hcl";
 import { PtyTerminal } from "./pty";
+import { AnsibleMonitor } from "./ansible-monitor";
 import { cdCommand } from "./shellkind";
 import { diffContext, fileContext, projectContext } from "./aictx";
 import { attachPathLinks } from "./files";
@@ -326,6 +327,7 @@ export function mountCode(root: HTMLElement) {
         <button class="ghost" data-a="split-editor" title="Открыть или закрыть соседнюю группу редактора (Ctrl+\\)">◫</button>
         <button class="ghost" data-a="ai" title="Спросить ИИ о файле, проекте или изменениях: контекст уйдёт в AI-панель (локальный ИИ или выбранный агент)">⇢ AI ▾</button>
         <button class="ghost" data-a="console" title="Консоль в папке проекта (Ctrl+\`)">▭ консоль</button>
+        <button class="ghost" data-a="ansible" title="Ход выполнения Ansible">Ansible</button>
         <button class="ghost" data-a="pipeline" hidden title="Граф пайплайна: что и в каком порядке запустится в GitLab CI или GitHub Actions для выбранной ветки и события">⛓ pipeline</button>
         <button class="ghost" data-a="git-toggle" title="Показать/скрыть панель git">⎇ git</button>
       </div>
@@ -340,6 +342,7 @@ export function mountCode(root: HTMLElement) {
           <button class="icon" data-a="cc-tab" title="Открыть эту папку во вкладке терминала">⧉</button>
           <button class="icon" data-a="cc-close" title="Закрыть терминал">${icon("close", 16)}</button></div>
         <div class="cc-host"></div>
+        <div class="ansible-monitor" hidden></div>
       </div>
       <div class="code-status">
         <span class="cs-lang"></span><span class="cs-pos"></span><span class="cs-diag"></span>
@@ -1748,6 +1751,27 @@ export function mountCode(root: HTMLElement) {
     handle.addEventListener("dblclick", () => { target.style[prop] = ""; ls.set(key, ""); view.requestMeasure(); con?.resize(); });
   }
   const consoleEl = $(".code-console");
+  const monitorEl = $(".ansible-monitor");
+  const monitors = new Map<string, AnsibleMonitor>();
+  let monitorVisible = false;
+  const elapsed = (ms: number) => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}`;
+  function renderAnsible() {
+    if (!monitorVisible || gone) return;
+    const monitor = con && monitors.get(con.id);
+    monitorEl.hidden = !monitor;
+    if (!monitor) return;
+    const counts = monitor.counts;
+    const idle = monitor.idleMs;
+    const status = monitor.running ? idle >= 300000 ? "Возможное зависание" : idle >= 120000 ? "Нет событий" : idle >= 30000 ? "Долгое выполнение" : "Выполняется" : "Завершено";
+    monitorEl.innerHTML = `<div class="ansible-summary"><b>${esc(status)}</b><span>${elapsed(Date.now() - monitor.started)}</span><span>OK ${counts.ok ?? 0} · Изменено ${counts.changed ?? 0} · Ошибки ${(counts.fatal ?? 0) + (counts.failed ?? 0) + (counts.unreachable ?? 0)}</span><span>Последнее событие ${elapsed(idle)} назад</span></div><div class="ansible-events">${monitor.events.slice(-150).map(e => `<div class="ansible-event ansible-${esc(e.kind)}"><span>${new Date(e.at).toLocaleTimeString()}</span><b>${esc(e.kind)}</b><span>${esc(e.host || e.detail)}</span>${e.host && e.detail ? `<small title="${esc(e.detail)}">${esc(e.detail)}</small>` : ""}</div>`).join("")}</div>`;
+  }
+  const monitorTimer = window.setInterval(renderAnsible, 1000);
+  $(`[data-a=ansible]`).addEventListener("click", () => {
+    monitorVisible = !monitorVisible;
+    $(`[data-a=ansible]`).classList.toggle("on", monitorVisible);
+    renderAnsible();
+    monitorEl.hidden = !monitorVisible || !con || !monitors.has(con.id);
+  });
   splitter($("[data-split=side]"), $(".code-side"), "width", "opsdeck.code.sideW", 1, 160, () => root.clientWidth * 0.45);
   splitter($("[data-split=git]"), gitPanel, "width", "opsdeck.code.gitW", -1, 220, () => root.clientWidth * 0.5);
   splitter($(".code-hsplit"), consoleEl, "height", "opsdeck.code.consoleH", -1, 80, () => root.clientHeight - 160);
@@ -1765,6 +1789,7 @@ export function mountCode(root: HTMLElement) {
     consoles.forEach((s, i) => { s.host.hidden = i !== index; });
     $<HTMLSelectElement>(".cc-select").value = String(index);
     $(".cc-cwd").textContent = session.cwd;
+    renderAnsible();
     requestAnimationFrame(() => { if (!gone && !root.hidden && !consoleEl.hidden) { con?.resize(); con?.term.focus(); } });
   }
   function startConsole() {
@@ -1777,13 +1802,21 @@ export function mountCode(root: HTMLElement) {
     if (old) { old.terminal.onExit = undefined; old.terminal.dispose(); old.host.remove(); }
     consoles[consoleIndex] = session;
     attachPathLinks(c);
-    c.onExit = () => closeConsole(c);
+    const monitor = new AnsibleMonitor();
+    monitors.set(c.id, monitor);
+    c.blocks.onSubmit = () => queueMicrotask(() => {
+      if (monitor.start(c.blocks.running ?? "")) { monitorVisible = true; renderAnsible(); }
+    });
+    c.onOutput = data => { monitor.feed(data); renderAnsible(); };
+    c.blocks.finished.push(b => { monitor.finish(b.exit); renderAnsible(); });
+    c.onExit = () => { monitor.finish(); monitors.delete(c.id); closeConsole(c); };
     selectConsole(consoleIndex);
   }
   function closeConsole(terminal: PtyTerminal | null) {
     const index = consoles.findIndex(s => s.terminal === terminal);
     if (gone || index < 0) return;
     const [closed] = consoles.splice(index, 1);
+    monitors.delete(closed.terminal.id);
     closed.terminal.onExit = undefined;
     closed.terminal.dispose();
     closed.host.remove();
@@ -2016,6 +2049,7 @@ export function mountCode(root: HTMLElement) {
     detachZoom();
     unregister();
     clearProjectChat();
+    clearInterval(monitorTimer);
     for (const s of consoles) s.terminal.dispose();
     consoles.length = 0;
     con = null;

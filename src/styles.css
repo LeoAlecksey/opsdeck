@@ -1961,5 +1961,13 @@ textarea:focus-visible, input[type=checkbox]:focus-visible, input[type=radio]:fo
 .code-side { max-width: 45%; }
 .code-git { max-width: 40%; }
 .code-console { max-height: max(80px, 60%); }
+.ansible-monitor { flex: 1; min-height: 0; overflow: auto; padding: 8px 12px; border-top: 1px solid var(--border); background: var(--panel); font-size: 12px; }
+.ansible-summary { display: flex; gap: 16px; flex-wrap: wrap; margin-bottom: 8px; color: var(--text); }
+.ansible-events { display: flex; flex-direction: column; gap: 2px; }
+.ansible-event { display: grid; grid-template-columns: 75px 75px minmax(100px, 1fr) minmax(0, 2fr); gap: 8px; padding: 2px 4px; border-radius: 3px; }
+.ansible-event:nth-child(odd) { background: var(--panel-2); }
+.ansible-event small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.ansible-fatal, .ansible-failed, .ansible-unreachable { color: var(--danger); }
+.ansible-changed { color: var(--warning); }
 dialog.update-notice { width: min(620px, 90vw); }
 .update-notice .upd-notes { max-height: 60vh; overflow: auto; white-space: pre-wrap; }
