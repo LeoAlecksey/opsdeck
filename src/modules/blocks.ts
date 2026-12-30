@@ -162,5 +162,6 @@ export function fmtDuration(ms?: number): string {
   if (ms === undefined) return "";
   if (ms < 1000) return `${ms} мс`;
   if (ms < 60000) return `${(ms / 1000).toFixed(1)} с`;
-  return `${Math.floor(ms / 60000)} мин ${Math.round((ms % 60000) / 1000)} с`;
+  const seconds = Math.round(ms / 1000);
+  return `${Math.floor(seconds / 60)} мин ${seconds % 60} с`;
 }
