@@ -240,7 +240,7 @@ export class PtyTerminal {
   private async subscribe() {
     await this.listen<string>(ptyData(this.id), (e) => {
       const data = b64(e.payload);
-      this.onOutput?.(data);
+      if (this.onOutput) this.onOutput(new TextDecoder().decode(data));
       this.term.write(this.outHl.feed(data, this.hl.output), () => {
         // The reader pauses at a byte budget until xterm has parsed this chunk.
         invoke("pty_ack", { id: this.id, bytes: data.length }).catch(() => {});
