@@ -12,7 +12,7 @@ const FUND = "https://yoomoney.ru/quickpay/fundraise/button?billNumber=1KLU6SPLI
 const TG = "https://t.me/sys_admin_expert";
 
 // a published account with no known private key (the Nano burn address)
-const NANO = "nano_1111111111111111111111111111111111111111111111111111hifc8npp";
+const NANO = "nano_" + "1111111111111111111111111111111111111111111111111111hifc8npp";
 
 // Runs the script in a throwaway git repository holding the author's links and the given extra files.
 function checkLinks(extra: Record<string, string>) {
