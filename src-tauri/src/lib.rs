@@ -331,6 +331,8 @@ pub fn run() {
             updater::update_check,
             updater::app_version,
             updater::update_install,
+            updater::update_prepare,
+            updater::update_notice,
             updater::releases_list,
             alerts::alerts_get,
             alerts::alerts_ack,
@@ -417,6 +419,7 @@ pub fn run() {
                 ai::shutdown(app);
                 #[cfg(target_os = "linux")]
                 embed::release_layer();
+                updater::install_pending();
             }
         });
 }

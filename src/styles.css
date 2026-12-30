@@ -1946,3 +1946,32 @@ textarea:focus-visible, input[type=checkbox]:focus-visible, input[type=radio]:fo
   .oc-chat aside { display: grid; grid-template-columns: 1fr auto; align-items: end; }
   .oc-chat nav { grid-column: 1 / -1; max-height: 65px; }
 }
+
+.project-chat { display: flex; flex-direction: column; width: clamp(300px, 30vw, 520px); border-left: 1px solid var(--border); }
+.project-chat strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-chat-body { position: relative; flex: 1; min-height: 0; }
+
+.note-view .tok-keyword, .note-view .tok-bool { color: var(--purple); }
+.note-view .tok-number, .note-view .tok-atom { color: var(--warning); }
+.note-view .tok-string, .note-view .tok-string2 { color: var(--success); }
+.note-view .tok-comment { color: var(--muted); font-style: italic; }
+.note-view .tok-propertyName, .note-view .tok-typeName, .note-view .tok-tagName { color: var(--info); }
+.note-view .tok-definition, .note-view .tok-meta { color: var(--accent); }
+.notes-main:has(.note-editor[hidden]) [data-a=format] { display: none; }
+.code-side { max-width: 45%; }
+.code-git { max-width: 40%; }
+.code-console { max-height: max(80px, 60%); }
+.ansible-monitor { flex: 1; min-height: 0; overflow: auto; padding: 8px 12px; border-top: 1px solid var(--border); background: var(--panel); font-size: 12px; }
+.ansible-summary { display: flex; gap: 16px; flex-wrap: wrap; margin-bottom: 8px; color: var(--text); }
+.ansible-run { display: flex; gap: 8px; margin-bottom: 10px; }
+.ansible-run input { flex: 1; min-width: 120px; font-family: var(--mono); }
+.ansible-run select { max-width: 150px; }
+.ansible-events { display: flex; flex-direction: column; gap: 2px; }
+.ansible-event { display: grid; grid-template-columns: 75px 75px minmax(100px, 1fr) minmax(0, 2fr); gap: 8px; padding: 2px 4px; border-radius: 3px; }
+.ansible-event:nth-child(odd) { background: var(--panel-2); }
+.ansible-event small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.ansible-fatal, .ansible-failed, .ansible-unreachable { color: var(--danger); }
+.ansible-changed { color: var(--warning); }
+.rbac-note { padding: 6px 12px; border-bottom: 1px solid var(--border); font-size: 12px; }
+dialog.update-notice { width: min(620px, 90vw); }
+.update-notice .upd-notes { max-height: 60vh; overflow: auto; white-space: pre-wrap; }

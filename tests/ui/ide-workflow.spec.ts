@@ -81,3 +81,35 @@ test("a slow earlier file cannot replace the latest navigation", async ({ page }
   await expect(page.locator('.code-tab')).toHaveCount(1);
   await expect(page.locator('.code-tab.active')).toContainText('outputs.tf');
 });
+
+test("shell exit and module switches preserve the first console, file tree and draft", async ({ app, page }) => {
+  await file(page, "main.tf").click();
+  await page.locator(".cm-content").click();
+  await page.keyboard.type("draft123");
+  await page.locator(".code-actions [data-a=console]").click();
+  await page.locator("[data-a=cc-add]").click();
+  await expect(page.locator(".cc-session")).toHaveCount(2);
+  const req = (await app.called("pty_spawn")).args.req as { id: string };
+  await app.view("notes");
+  await app.emit("pty-exit-" + req.id, 0);
+  await app.view("code");
+  await expect(page.locator(".cc-session")).toHaveCount(1);
+  await expect(page.locator(".cc-session")).toBeVisible();
+  await expect(file(page, "main.tf")).toBeVisible();
+  await expect(page.locator(".cm-content")).toContainText("draft123");
+  await page.locator("[data-a=cc-add]").click();
+  await page.locator("[data-a=cc-close]").click();
+  await expect(page.locator(".cc-session")).toHaveCount(1);
+  await page.locator("[data-a=cc-close]").click();
+  await expect(page.locator(".code-console")).toBeHidden();
+  await expect(page.locator(".cm-content")).toContainText("draft123");
+});
+
+test("IDE project chat explicitly uses the local provider", async ({ app, page }) => {
+  await page.locator(".code-actions [data-a=ai]").click();
+  await page.getByText("Локальный ИИ для проекта", { exact: true }).click();
+  const input = page.locator(".project-chat textarea");
+  await expect(input).toHaveValue(/main.tf/);
+  await input.press("Enter");
+  expect((await app.called("ai_chat")).args).toMatchObject({ localOnly: true, cwd: "/home/demo/projects/infra" });
+});

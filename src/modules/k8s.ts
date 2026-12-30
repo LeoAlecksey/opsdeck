@@ -1,4 +1,5 @@
 import { scalingRows } from "./k8s-scaling";
+import { accessRows, type Binding, type Role } from "./k8s-rbac";
 import { findMatches, replaceAllMatches, replaceMatch, stepMatch, type Match as FindRange } from "./yaml-find";
 import { clampDrawerHeight } from "./k8s-pane";
 import { storedKindId } from "./k8s-kind";
@@ -85,7 +86,7 @@ function memBytes(q?: string): number {
 }
 const fmtMem = (b: number) => (b >= 1024 ** 3 ? `${(b / 1024 ** 3).toFixed(1)}Gi` : `${Math.round(b / 1024 ** 2)}Mi`);
 
-type KindDef = { id: string; label: string; group: string; namespaced: boolean; cols: Col[]; source?: "helm" | "history" | "issues" | "checks" | "scaling"; crd?: boolean; externalSecretKind?: "ExternalSecret" | "ClusterExternalSecret" | "SecretStore" | "ClusterSecretStore" };
+type KindDef = { id: string; label: string; group: string; namespaced: boolean; cols: Col[]; source?: "helm" | "history" | "issues" | "checks" | "scaling" | "rbac"; crd?: boolean; externalSecretKind?: "ExternalSecret" | "ClusterExternalSecret" | "SecretStore" | "ClusterSecretStore" };
 type CrdInfo = { id: string; group: string; version: string; kind: string; plural: string; namespaced: boolean;
   columns: { name: string; type: string; jsonPath: string }[] };
 
@@ -181,6 +182,14 @@ const checkCols: Col[] = [sevCol, { h: "Область", v: (o) => CAT_LABEL[o.d
   { h: "Проверка", v: (o) => o.d.title, cls: () => "wrap" }];
 
 const KINDS: KindDef[] = [
+  { id: "rbac", label: "Пользователи и права", group: "Доступ", namespaced: true, source: "rbac", cols: [
+    name, { h: "Тип", v: o => o.subjectKind }, { h: "Область", v: o => o.scope },
+    { h: "Роль", v: o => o.role }, { h: "Разрешения", v: o => o.rights, cls: () => "wrap" },
+    { h: "Привязка", v: o => o.binding }] },
+  { id: "roles", label: "Roles", group: "Доступ", namespaced: true, cols: [name, ns, ageCol] },
+  { id: "clusterroles", label: "ClusterRoles", group: "Доступ", namespaced: false, cols: [name, ageCol] },
+  { id: "rolebindings", label: "RoleBindings", group: "Доступ", namespaced: true, cols: [name, ns, { h: "Роль", v: o => `${o.roleRef?.kind || "Role"}/${o.roleRef?.name || "?"}` }, ageCol] },
+  { id: "clusterrolebindings", label: "ClusterRoleBindings", group: "Доступ", namespaced: false, cols: [name, { h: "Роль", v: o => `${o.roleRef?.kind || "ClusterRole"}/${o.roleRef?.name || "?"}` }, ageCol] },
   { id: "issues", label: "Проблемы", group: "Диагностика", namespaced: true, source: "issues", cols: issueCols },
   { id: "checks", label: "Проверки", group: "Диагностика", namespaced: true, source: "checks", cols: checkCols },
   { id: "scaling", label: "Autoscaling", group: "Диагностика", namespaced: true, source: "scaling", cols: [
@@ -444,6 +453,7 @@ export function mountK8s(root: HTMLElement) {
       </div>
       <div class="ns-tabs" title="Namespace, с которыми работаете: клик — переключиться, × — убрать"></div>
       <div class="k8s-err err" hidden></div>
+      <div class="rbac-note muted" hidden>Показаны субъекты из RoleBinding и ClusterRoleBinding. Внешние пользователи и права вне RBAC здесь не перечисляются. Для добавления Role или RoleBinding используйте + YAML.</div>
       <div class="hist-bar" hidden>
         <span class="hist-state"></span>
         <button class="ghost" data-act="hist-toggle"></button>
@@ -715,7 +725,7 @@ export function mountK8s(root: HTMLElement) {
   let drawerCleanup: (() => void) | null = null;
 
   const ref = (): Ctx => ({ file: ctx!.file, context: ctx!.context });
-  const keyOf = (o: Obj) => `${o.metadata.namespace ?? ""}/${o.metadata.name}`;
+  const keyOf = (o: Obj) => `${o.metadata.namespace ?? ""}/${o.metadata.name}${kind.source === "rbac" ? `/${o.binding}/${o.subjectKind}` : ""}`;
   const currentNs = () => (kind.namespaced ? nsSel.value : "");
 
   // ----- contexts -----
@@ -1093,7 +1103,7 @@ export function mountK8s(root: HTMLElement) {
     const id = `w${++loadSeq}`;
     nodeLabels = new Map();
     labelsSeq++;
-    void loadNodeLabels(loadSeq);
+    if (kind.id === "pods") void loadNodeLabels(loadSeq);
     watchId = id;
     root.classList.add("loading");
     const un = await listen<WatchMsg>(k8sWatch(id), (e) => {
@@ -1161,16 +1171,33 @@ export function mountK8s(root: HTMLElement) {
     return [...errors, ...scalingRows(data)];
   }
 
+  async function loadRbac(): Promise<Obj[]> {
+    const namespace = currentNs() || null;
+    const list = <T>(kind: string, ns: string | null) => invoke<T[]>("k8s_list", { ctx: ref(), kind, namespace: ns });
+    const results = await Promise.allSettled([
+      list<Binding>("rolebindings", namespace), list<Binding>("clusterrolebindings", null),
+      list<Role>("roles", namespace), list<Role>("clusterroles", null),
+    ]);
+    const missing = results.flatMap((r, i) => r.status === "rejected" ? [["RoleBindings", "ClusterRoleBindings", "Roles", "ClusterRoles"][i]] : []);
+    const note = root.querySelector<HTMLElement>(".rbac-note")!;
+    note.textContent = "Показаны субъекты из привязок RBAC. Внешние пользователи и права вне RBAC здесь не перечисляются. Для добавления Role или RoleBinding используйте + YAML."
+      + (missing.length ? ` Нет доступа к чтению: ${missing.join(", ")}. Сводка неполная.` : "");
+    if (results[0].status === "rejected" && results[1].status === "rejected") throw new Error("Нет доступа к чтению привязок RBAC");
+    const value = <T>(index: number): T[] => results[index].status === "fulfilled" ? results[index].value as T[] : [];
+    return accessRows(value<Binding>(0), value<Binding>(1), value<Role>(2), value<Role>(3));
+  }
+
   async function refresh(restart = false) {
     if (!ctx || (loading && !restart)) return;
     const seq = ++loadSeq;
     loading = seq;
     nodeLabels = new Map();
     labelsSeq++;
-    void loadNodeLabels(seq);
+    if (kind.id === "pods") void loadNodeLabels(seq);
     root.classList.add("loading");
     try {
-      const list = kind.source === "scaling" ? await loadScaling(seq)
+      const list = kind.source === "rbac" ? await loadRbac()
+        : kind.source === "scaling" ? await loadScaling(seq)
         : kind.source === "helm"
         ? await invoke<Obj[]>("k8s_helm_releases", { ctx: ref(), namespace: currentNs() || null })
         : kind.source === "history" ? await loadHistory()
@@ -1365,6 +1392,7 @@ export function mountK8s(root: HTMLElement) {
   }
 
   function render() {
+    root.querySelector<HTMLElement>(".rbac-note")!.hidden = kind.source !== "rbac";
     nfilterBox.hidden = kind.id !== "pods" && kind.id !== "nodes";
     histBar.hidden = kind.source !== "history";
     diagBar.hidden = kind.source !== "issues" && kind.source !== "checks";
@@ -1700,6 +1728,14 @@ export function mountK8s(root: HTMLElement) {
     splitter.hidden = false;
     const objNs: string = o.metadata.namespace ?? "";
     $(".obj-title").textContent = `${kind.label.replace(/s$/, "")} ${objNs ? objNs + "/" : ""}${o.metadata.name}`;
+
+    if (kind.source === "rbac") {
+      $(".obj-title").textContent = `${o.subjectKind} ${o.metadata.name}`;
+      $(".drawer-tabs").innerHTML = "";
+      $(".drawer-actions").innerHTML = "";
+      drawerBody.innerHTML = `<div class="hist-detail"><p><b>Область:</b> ${esc(o.scope)}</p><p><b>Роль:</b> ${esc(o.role)}</p><p><b>Привязка:</b> ${esc(o.binding)}</p><pre class="ro-text">${esc(o.rights)}</pre></div>`;
+      return;
+    }
 
     if (kind.source === "scaling") {
       $(".drawer-tabs").innerHTML = "";

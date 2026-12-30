@@ -653,6 +653,10 @@ const KINDS: &[(&str, &str, &str, &str, bool)] = &[
     ("", "v1", "Node", "nodes", false),
     ("", "v1", "Namespace", "namespaces", false),
     ("", "v1", "PersistentVolume", "persistentvolumes", false),
+    ("rbac.authorization.k8s.io", "v1", "Role", "roles", true),
+    ("rbac.authorization.k8s.io", "v1", "ClusterRole", "clusterroles", false),
+    ("rbac.authorization.k8s.io", "v1", "RoleBinding", "rolebindings", true),
+    ("rbac.authorization.k8s.io", "v1", "ClusterRoleBinding", "clusterrolebindings", false),
     ("argoproj.io", "v1alpha1", "Application", "applications", true),
 ];
 

@@ -9,8 +9,9 @@ import { ask, attachZoom, copyText, esc, popupMenu, toast } from "./ui";
 import { registerProvider } from "./palette";
 import { newLife } from "./life";
 import { terminalApi } from "./terminal";
-import { hcl, hclBalance } from "./hcl";
+import { hclBalance } from "./hcl";
 import { PtyTerminal } from "./pty";
+import { AnsibleMonitor } from "./ansible-monitor";
 import { cdCommand } from "./shellkind";
 import { diffContext, fileContext, projectContext } from "./aictx";
 import { attachPathLinks } from "./files";
@@ -28,22 +29,10 @@ import { linter, lintGutter, type Diagnostic } from "@codemirror/lint";
 import { copyLineDown, copyLineUp, deleteLine, moveLineDown, moveLineUp, indentWithTab, redo, selectAll, toggleComment, undo } from "@codemirror/commands";
 import { isLight } from "./appearance";
 import { oneDark } from "@codemirror/theme-one-dark";
-import { javascript } from "@codemirror/lang-javascript";
-import { json, jsonParseLinter } from "@codemirror/lang-json";
-import { yaml } from "@codemirror/lang-yaml";
-import { markdown } from "@codemirror/lang-markdown";
-import { python } from "@codemirror/lang-python";
-import { rust } from "@codemirror/lang-rust";
-import { go } from "@codemirror/lang-go";
-import { sql } from "@codemirror/lang-sql";
-import { html } from "@codemirror/lang-html";
-import { css } from "@codemirror/lang-css";
-import { shell } from "@codemirror/legacy-modes/mode/shell";
-import { dockerFile } from "@codemirror/legacy-modes/mode/dockerfile";
-import { toml } from "@codemirror/legacy-modes/mode/toml";
+import { languageFor } from "./languages";
+import { LocalChat } from "./aichat";
+import { jsonParseLinter } from "@codemirror/lang-json";
 import { diff } from "@codemirror/legacy-modes/mode/diff";
-import { properties } from "@codemirror/legacy-modes/mode/properties";
-import { nginx } from "@codemirror/legacy-modes/mode/nginx";
 import { parseAllDocuments } from "yaml";
 import { natCmp } from "./natsort";
 import type { Pipeline } from "./pipeline";
@@ -95,35 +84,6 @@ const ago = (t: number) => {
   const d = Date.now() / 1000 - t;
   return d < 3600 ? `${Math.max(1, Math.round(d / 60))} мин` : d < 86400 ? `${Math.round(d / 3600)} ч` : d < 86400 * 60 ? `${Math.round(d / 86400)} дн` : new Date(t * 1000).toLocaleDateString(locale());
 };
-
-function languageFor(path: string): { ext: Extension; name: string } {
-  const name = base(path).toLowerCase();
-  const ext = name.includes(".") ? name.split(".").pop()! : "";
-  const legacy = (p: Parameters<typeof StreamLanguage.define>[0], n: string) => ({ ext: StreamLanguage.define(p), name: n });
-  if (name === "dockerfile" || name.endsWith(".dockerfile") || name.startsWith("dockerfile.")) return legacy(dockerFile, "Dockerfile");
-  if (["makefile", ".bashrc", ".zshrc", ".profile", ".bash_profile"].includes(name)) return legacy(shell, "Shell");
-  switch (ext) {
-    case "ts": case "mts": case "cts": return { ext: javascript({ typescript: true }), name: "TypeScript" };
-    case "tsx": return { ext: javascript({ typescript: true, jsx: true }), name: "TSX" };
-    case "js": case "mjs": case "cjs": return { ext: javascript(), name: "JavaScript" };
-    case "jsx": return { ext: javascript({ jsx: true }), name: "JSX" };
-    case "json": case "jsonc": case "json5": return { ext: json(), name: "JSON" };
-    case "yaml": case "yml": return { ext: yaml(), name: "YAML" };
-    case "md": case "markdown": return { ext: markdown(), name: "Markdown" };
-    case "py": return { ext: python(), name: "Python" };
-    case "rs": return { ext: rust(), name: "Rust" };
-    case "go": return { ext: go(), name: "Go" };
-    case "sql": return { ext: sql(), name: "SQL" };
-    case "html": case "htm": case "vue": case "svelte": return { ext: html(), name: "HTML" };
-    case "css": case "scss": case "less": return { ext: css(), name: "CSS" };
-    case "tf": case "tfvars": case "hcl": case "nomad": return { ext: hcl(), name: "Terraform" };
-    case "sh": case "bash": case "zsh": case "env": return legacy(shell, "Shell");
-    case "toml": return legacy(toml, "TOML");
-    case "diff": case "patch": return legacy(diff, "Diff");
-    case "ini": case "conf": case "cfg": case "properties": return name.includes("nginx") ? legacy(nginx, "Nginx") : legacy(properties, "INI");
-    default: return { ext: [], name: "Текст" };
-  }
-}
 
 /** YAML: syntax errors and warnings for every document in the file. */
 /** Строки, которых ещё нет в удалённой ветке (git diff с @{upstream}): полоса слева от строки. */
@@ -362,10 +322,12 @@ export function mountCode(root: HTMLElement) {
     <div class="code-split" data-split="side" title="Потяните, чтобы изменить ширину"></div>
     <div class="code-main">
       <div class="code-actions">
+        <button class="icon" data-a="tree-toggle" title="Файлы проекта (Ctrl+B)">${icon("folder", 16)}</button>
         <button class="ghost" data-a="fmt" hidden title="terraform fmt (Shift+Alt+F); при сохранении выполняется сам">fmt</button>
         <button class="ghost" data-a="split-editor" title="Открыть или закрыть соседнюю группу редактора (Ctrl+\\)">◫</button>
         <button class="ghost" data-a="ai" title="Спросить ИИ о файле, проекте или изменениях: контекст уйдёт в AI-панель (локальный ИИ или выбранный агент)">⇢ AI ▾</button>
         <button class="ghost" data-a="console" title="Консоль в папке проекта (Ctrl+\`)">▭ консоль</button>
+        <button class="ghost" data-a="ansible" title="${t("Ход выполнения Ansible")}">Ansible</button>
         <button class="ghost" data-a="pipeline" hidden title="Граф пайплайна: что и в каком порядке запустится в GitLab CI или GitHub Actions для выбранной ветки и события">⛓ pipeline</button>
         <button class="ghost" data-a="git-toggle" title="Показать/скрыть панель git">⎇ git</button>
       </div>
@@ -378,8 +340,9 @@ export function mountCode(root: HTMLElement) {
         <div class="cc-head"><select class="cc-select" aria-label="Терминал"><option value="0">Терминал 1</option></select><button class="icon" data-a="cc-add" title="Новый терминал (Ctrl+Shift+\`)">+</button><span class="cc-cwd muted"></span><span class="spacer"></span>
           <button class="icon" data-a="cc-restart" title="Перезапустить shell">${icon("refresh", 16)}</button>
           <button class="icon" data-a="cc-tab" title="Открыть эту папку во вкладке терминала">⧉</button>
-          <button class="icon" data-a="console" title="Скрыть (Ctrl+\`)">${icon("close", 16)}</button></div>
+          <button class="icon" data-a="cc-close" title="Закрыть терминал">${icon("close", 16)}</button></div>
         <div class="cc-host"></div>
+        <div class="ansible-monitor" hidden></div>
       </div>
       <div class="code-status">
         <span class="cs-lang"></span><span class="cs-pos"></span><span class="cs-diag"></span>
@@ -388,6 +351,10 @@ export function mountCode(root: HTMLElement) {
 
       </div>
     </div>
+    <aside class="project-chat" hidden>
+      <div class="side-head"><strong></strong><button class="icon" data-a="hide-chat" title="Скрыть">${icon("close", 16)}</button></div>
+      <div class="project-chat-body"></div>
+    </aside>
     <div class="code-split" data-split="git" hidden title="Потяните, чтобы изменить ширину"></div>
     <aside class="code-git" hidden>
       <div class="side-head cg-head">
@@ -884,19 +851,23 @@ export function mountCode(root: HTMLElement) {
     paintSelection();
   }
 
+  let treeRequest = 0;
+  let treeLoading = false;
   async function loadTree() {
+    const request = ++treeRequest;
+    treeLoading = !!project;
     if (!project) return drawTree();
     $(".code-proj").textContent = base(project);
     $(".code-proj").title = project;
     await Promise.all([readDir(project), ...[...expanded].filter((d) => d.startsWith(project)).map(readDir)]);
-    if (gone) return;
+    if (gone || request !== treeRequest) return;
+    treeLoading = false;
     // the pipeline button appears only in a project that has CI files
     const top = listing.get(project);
     const hasCi = Array.isArray(top) && top.some((e) => e.name === ".gitlab-ci.yml" || (e.dir && e.name === ".github"));
     $("[data-a=pipeline]").hidden = !hasCi;
-    await refreshGit(false);
-    if (gone) return;
     drawTree();
+    await refreshGit();
   }
 
   function revealInTree(path: string) {
@@ -968,6 +939,7 @@ export function mountCode(root: HTMLElement) {
   /** While switching, the tabs of the old project are closed and the new ones are not open yet: saving then
    *  would wipe what we are about to restore. */
   let switching = false;
+  let projectRevision = 0;
   const saveProjectState = () => {
     if (!project || switching) return;
     const st: ProjectState = { tabs: tabs.filter((x) => x.path).map((x) => x.path!), active: active?.path ?? "", expanded: [...expanded] };
@@ -1009,6 +981,9 @@ export function mountCode(root: HTMLElement) {
     ls.set("opsdeck.code.projects", JSON.stringify(open));
     try { localStorage.removeItem(stateKey(p)); } catch { /* ignore */ }
     if (p !== project) { drawProjects(); return; }
+    clearProjectChat();
+    ++projectRevision;
+    switching = false;
     project = ""; // the closed project must not have its state written back
     selected.clear();
     selAnchor = null;
@@ -1016,6 +991,7 @@ export function mountCode(root: HTMLElement) {
     const next = open[0];
     drawProjects();
     if (next) setProject(next);
+    else { $(".code-proj").textContent = ""; void loadTree(); }
   }
 
   /** Убрать все вкладки без вопросов: решение о несохранённом уже принято. */
@@ -1038,7 +1014,9 @@ export function mountCode(root: HTMLElement) {
     // remember where we were, then come back to the other project exactly as it was
     saveProjectState();
     switching = true;
+    const revision = ++projectRevision;
     const prev = project;
+    clearProjectChat();
     project = next;
     if (prev) {
       // close the files of the project we are leaving
@@ -1058,17 +1036,18 @@ export function mountCode(root: HTMLElement) {
     fillRecent();
     listing.clear();
     await loadTree();
+    if (gone || revision !== projectRevision) return;
     if (!gitPanel.hidden) drawGit();
     followConsole();
     // reopen that project's files
     for (const p of st.tabs) {
       const r = await invoke<{ text: string; mtime: number }>("code_read", { path: p }).catch(() => null);
-      if (gone) return;
+      if (gone || revision !== projectRevision) return;
       if (r) addTab(p, base(p), p, r.text, r.mtime, false);
     }
     switching = false;
     const act = tabs.find((x) => x.path === st.active) ?? tabs[0] ?? null;
-    activate(act ?? null);
+    activate(active ?? act, !root.hidden);
   }
   function fillRecent() {
     const recent = JSON.parse(ls.get("opsdeck.code.recent") ?? "[]") as string[];
@@ -1450,7 +1429,21 @@ export function mountCode(root: HTMLElement) {
   $("[data-a=pipeline]").onclick = () => openPipeline();
 
   // ----- ask the AI about the file / project / changes: the context goes to the AI panel -----
-  async function askAi(kind: "file" | "project" | "diff") {
+  const chatPanel = $(".project-chat");
+  let projectChat: LocalChat | undefined;
+  $("[data-a=hide-chat]").onclick = () => { chatPanel.hidden = true; };
+  function clearProjectChat() {
+    projectChat?.dispose();
+    projectChat = undefined;
+    chatPanel.hidden = true;
+  }
+  async function askAi(kind: "file" | "project" | "diff", local = false) {
+    const folder = project;
+    if (local && projectChat) {
+      chatPanel.hidden = false;
+      projectChat.focus();
+      return;
+    }
     if (!project) return toast("Сначала откройте проект", "err");
     let detail = "";
     if (kind === "file") {
@@ -1476,11 +1469,27 @@ export function mountCode(root: HTMLElement) {
       const diffs = await Promise.all(files.slice(0, 5).map(async (file) => ({ file, diff: await invoke<string>("code_git_diff", { root: git.root, file }).catch((x) => String(x)) })));
       detail = diffContext(project, diffs, files.length);
     }
+    if (folder !== project || gone) return;
+    if (local) {
+      chatPanel.hidden = false;
+      chatPanel.querySelector("strong")!.textContent = t("Локальный ИИ") + " · " + base(folder);
+      projectChat ??= new LocalChat($(".project-chat-body"), {
+        localOnly: true,
+        context: () => ({ cwd: folder }),
+        insert: cmd => {
+          toggleConsole(true);
+          con?.send("\x1b[200~" + cmd + "\x1b[201~");
+        },
+      });
+      projectChat.paste(detail);
+      return;
+    }
     window.dispatchEvent(new CustomEvent("send-to-ai", { detail }));
   }
   $("[data-a=ai]").onclick = (e) => {
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
     popupMenu({ left: r.left, top: r.top, bottom: r.bottom }, [
+      [t("Локальный ИИ для проекта"), () => askAi("project", true)],
       ["О файле (или выделенном фрагменте)", () => askAi("file")],
       ["О проекте: структура и git status", () => askAi("project")],
       ["Проверить изменения (git diff)", () => askAi("diff")],
@@ -1490,7 +1499,10 @@ export function mountCode(root: HTMLElement) {
   // ----- git panel -----
   async function refreshGit(redraw = true) {
     if (!project) return;
-    git = await invoke<Git>("fs_git_status", { path: project }).catch(() => ({ root: "", branch: "", files: {} }));
+    const revision = projectRevision;
+    const status = await invoke<Git>("fs_git_status", { path: project }).catch(() => ({ root: "", branch: "", files: {} }));
+    if (gone || revision !== projectRevision) return;
+    git = status;
     if (redraw) drawTree();
     if (!gitPanel.hidden) drawChanges();
     loadUnpushed(active);
@@ -1739,42 +1751,106 @@ export function mountCode(root: HTMLElement) {
     handle.addEventListener("dblclick", () => { target.style[prop] = ""; ls.set(key, ""); view.requestMeasure(); con?.resize(); });
   }
   const consoleEl = $(".code-console");
+  const monitorEl = $(".ansible-monitor");
+  const monitors = new Map<string, AnsibleMonitor>();
+  let monitorVisible = false;
+  let ansibleFilter = "all";
+  let ansibleCommand = "ansible-playbook playbook.yml";
+  const elapsed = (ms: number) => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}`;
+  function renderAnsible() {
+    if (!monitorVisible || gone) return;
+    if (monitorEl.contains(document.activeElement) && document.activeElement?.matches(".ansible-run input")) return;
+    const monitor = con && monitors.get(con.id);
+    monitorEl.hidden = false;
+    if (!monitor) return;
+    const counts = monitor.counts;
+    const idle = monitor.outputIdleMs;
+    const status = !monitor.started ? "Ожидание запуска" : monitor.running ? idle >= 300000 ? "Возможное зависание" : idle >= 120000 ? "Нет вывода" : idle >= 30000 ? "Долгое выполнение" : "Выполняется" : "Завершено";
+    const events = monitor.events.filter(e => ansibleFilter === "all" || ansibleFilter === "errors" && ["fatal", "failed", "unreachable"].includes(e.kind) || ansibleFilter === "changes" && e.kind === "changed");
+    monitorEl.innerHTML = `<form class="ansible-run"><input aria-label="Команда Ansible" value="${esc(ansibleCommand)}" spellcheck="false"><button type="submit">Запустить в терминале</button><select aria-label="Фильтр событий"><option value="all">Все события</option><option value="errors" ${ansibleFilter === "errors" ? "selected" : ""}>Ошибки</option><option value="changes" ${ansibleFilter === "changes" ? "selected" : ""}>Изменения</option></select></form><div class="ansible-summary"><b>${esc(t(status))}</b><span>${monitor.started ? elapsed(Date.now() - monitor.started) : ""}</span><span>OK ${counts.ok ?? 0} · ${t("Изменено")} ${counts.changed ?? 0} · ${t("Ошибки")} ${(counts.fatal ?? 0) + (counts.failed ?? 0) + (counts.unreachable ?? 0)}</span>${monitor.running ? `<span>${t("Последний вывод")} ${elapsed(idle)} ${t("назад")}</span>` : ""}</div><div class="ansible-events">${events.slice(-150).map(e => `<div class="ansible-event ansible-${esc(e.kind)}"><span>${new Date(e.at).toLocaleTimeString()}</span><b>${esc(e.kind)}</b><span>${esc(e.host || e.detail)}</span>${e.host && e.detail ? `<small title="${esc(e.detail)}">${esc(e.detail)}</small>` : ""}</div>`).join("")}</div>`;
+  }
+  monitorEl.addEventListener("input", e => {
+    if ((e.target as HTMLElement).matches(".ansible-run input")) ansibleCommand = (e.target as HTMLInputElement).value;
+  });
+  monitorEl.addEventListener("change", e => {
+    if ((e.target as HTMLElement).matches(".ansible-run select")) { ansibleFilter = (e.target as HTMLSelectElement).value; renderAnsible(); }
+  });
+  monitorEl.addEventListener("submit", e => {
+    e.preventDefault();
+    (monitorEl.querySelector(".ansible-run input") as HTMLInputElement | null)?.blur();
+    const command = ansibleCommand.trim();
+    if (con?.blocks.running) { toast("Дождитесь завершения команды в терминале", "err"); return; }
+    if (!con || !monitors.get(con.id)?.start(command)) { toast("Введите команду ansible или ansible-playbook", "err"); return; }
+    con.send("\x1b[200~" + command + "\x1b[201~\r");
+    renderAnsible();
+  });
+  const monitorTimer = window.setInterval(renderAnsible, 1000);
+  $(`[data-a=ansible]`).addEventListener("click", () => {
+    monitorVisible = !monitorVisible;
+    if (monitorVisible) toggleConsole(true);
+    $(`[data-a=ansible]`).classList.toggle("on", monitorVisible);
+    renderAnsible();
+    monitorEl.hidden = !monitorVisible || !con;
+  });
   splitter($("[data-split=side]"), $(".code-side"), "width", "opsdeck.code.sideW", 1, 160, () => root.clientWidth * 0.45);
   splitter($("[data-split=git]"), gitPanel, "width", "opsdeck.code.gitW", -1, 220, () => root.clientWidth * 0.5);
   splitter($(".code-hsplit"), consoleEl, "height", "opsdeck.code.consoleH", -1, 80, () => root.clientHeight - 160);
 
   // ----- mini console in the project folder -----
   let con: PtyTerminal | null = null;
-  let conDead = false;
-  const consoles: { terminal: PtyTerminal; host: HTMLElement; dead: boolean; cwd: string }[] = [];
+
+  const consoles: { terminal: PtyTerminal; host: HTMLElement; cwd: string }[] = [];
   let consoleIndex = 0;
   function selectConsole(index: number) {
     const session = consoles[index];
     if (!session) return;
     consoleIndex = index;
     con = session.terminal;
-    conDead = session.dead;
     consoles.forEach((s, i) => { s.host.hidden = i !== index; });
     $<HTMLSelectElement>(".cc-select").value = String(index);
-    $(".cc-cwd").textContent = session.cwd + (session.dead ? " — shell завершён, ↻ — запустить снова" : "");
-    requestAnimationFrame(() => { if (!gone) { con?.resize(); con?.term.focus(); } });
+    $(".cc-cwd").textContent = session.cwd;
+    renderAnsible();
+    requestAnimationFrame(() => { if (!gone && !root.hidden && !consoleEl.hidden) { con?.resize(); con?.term.focus(); } });
   }
   function startConsole() {
     const hostEl = document.createElement("div");
     hostEl.className = "cc-session";
     $(".cc-host").appendChild(hostEl);
     const c = new PtyTerminal(hostEl, { cwd: project || undefined });
-    const session = { terminal: c, host: hostEl, dead: false, cwd: project || "~" };
+    const session = { terminal: c, host: hostEl, cwd: project || "~" };
     const old = consoles[consoleIndex];
-    if (old) { old.terminal.dispose(); old.host.remove(); }
+    if (old) { old.terminal.onExit = undefined; old.terminal.dispose(); old.host.remove(); }
     consoles[consoleIndex] = session;
     attachPathLinks(c);
-    c.onExit = () => {
-      session.dead = true;
-      if (con === c) selectConsole(consoleIndex);
-    };
+    const monitor = new AnsibleMonitor();
+    monitors.set(c.id, monitor);
+    c.blocks.onSubmit = () => queueMicrotask(() => {
+      if (monitor.start(c.blocks.running ?? "")) { monitorVisible = true; renderAnsible(); }
+    });
+    c.onOutput = data => { monitor.feed(data); renderAnsible(); };
+    c.blocks.finished.push(b => { monitor.finish(b.exit); renderAnsible(); });
+    c.onExit = () => { monitor.finish(); monitors.delete(c.id); closeConsole(c); };
     selectConsole(consoleIndex);
   }
+  function closeConsole(terminal: PtyTerminal | null) {
+    const index = consoles.findIndex(s => s.terminal === terminal);
+    if (gone || index < 0) return;
+    const [closed] = consoles.splice(index, 1);
+    monitors.delete(closed.terminal.id);
+    closed.terminal.onExit = undefined;
+    closed.terminal.dispose();
+    closed.host.remove();
+    const select = $<HTMLSelectElement>(".cc-select");
+    if (select.options.length > 1) select.lastElementChild?.remove();
+    if (!consoles.length) {
+      con = null;
+      consoleIndex = 0;
+      toggleConsole(false);
+    } else {
+      selectConsole(Math.max(0, consoles.findIndex(s => s.terminal === con)));
+    }
+  }
+  $("[data-a=cc-close]").onclick = () => closeConsole(con);
   function addConsole() {
     if (!con) toggleConsole(true);
     if (consoles.length >= 2) { toggleConsole(true); selectConsole(1 - consoleIndex); return; }
@@ -1790,7 +1866,7 @@ export function mountCode(root: HTMLElement) {
   /** The console goes to the folder of a newly opened project: typed `cd` for an idle shell, a fresh shell otherwise. */
   function followConsole() {
     if (!con) return; // not started yet: it will start in the project folder
-    if (conDead || !con.launched) { startConsole(); return; }
+    if (!con.launched) { startConsole(); return; }
     const line = cdCommand(con.launched, project);
     if (line === null) return toast("Консоль в WSL: перейдите в папку проекта вручную", "err");
     if (con.blocks.running) return toast(`В консоли идёт «${con.blocks.running}» — папку не меняю, чтобы не набрать cd в программу`, "err");
@@ -1807,10 +1883,17 @@ export function mountCode(root: HTMLElement) {
       if (!con) startConsole();
       requestAnimationFrame(() => { if (!gone) { view.requestMeasure(); con?.resize(); con?.term.focus(); } });
     } else {
-      requestAnimationFrame(() => { if (!gone) { view.requestMeasure(); view.focus(); } });
+      requestAnimationFrame(() => { if (!gone && !root.hidden) { view.requestMeasure(); view.focus(); } });
     }
   }
   root.querySelectorAll<HTMLElement>("[data-a=console]").forEach((b) => (b.onclick = () => toggleConsole()));
+  function toggleTree() {
+    const side = $(".code-side");
+    side.hidden = !side.hidden;
+    $("[data-split=side]").hidden = side.hidden;
+    groups.forEach(g => g.view.requestMeasure());
+  }
+  $("[data-a=tree-toggle]").onclick = toggleTree;
   $("[data-a=cc-restart]").onclick = () => { startConsole(); con!.term.focus(); };
   $("[data-a=cc-tab]").onclick = () => window.dispatchEvent(new CustomEvent("open-terminal", { detail: { cwd: project || undefined } }));
   life.on<KeyboardEvent>(window, "keydown", (e) => {
@@ -1839,9 +1922,7 @@ export function mountCode(root: HTMLElement) {
       const index = active ? available.indexOf(active) : -1;
       if (available.length) activate(available[(index + (e.shiftKey ? -1 : 1) + available.length) % available.length]);
     } else if (e.code === "KeyB" && !e.shiftKey && !e.altKey) {
-      const side = $(".code-side");
-      side.hidden = !side.hidden; $("[data-split=side]").hidden = side.hidden;
-      groups.forEach((g) => g.view.requestMeasure());
+      toggleTree();
     } else handled = false;
     if (handled) { e.preventDefault(); e.stopPropagation(); }
   }, { capture: true });
@@ -1892,7 +1973,15 @@ export function mountCode(root: HTMLElement) {
   });
   life.on<CustomEvent<string>>(window, "view-shown", (e) => {
     if (e.detail !== "code" || gone) return;
-    requestAnimationFrame(() => { if (!gone) { view.requestMeasure(); con?.resize(); } });
+    requestAnimationFrame(() => {
+      if (gone || root.hidden) return;
+      const hasEditor = groups.some(g => g.tab) || groups.length > 1;
+      host.hidden = !pipeEl.hidden || !hasEditor;
+      empty.hidden = !pipeEl.hidden || hasEditor;
+      if (!treeLoading && (!treeEl.childElementCount || (project && !listing.has(project)))) void loadTree();
+      groups.forEach(g => g.view.requestMeasure());
+      con?.resize();
+    });
     // the console was open last time: bring it back on the first visit
     if (!con && consoleEl.hidden && ls.get("opsdeck.code.console") === "1") toggleConsole(true);
     refreshGit();
@@ -1944,15 +2033,16 @@ export function mountCode(root: HTMLElement) {
   } else {
     activate(null);
     if (ls.get("opsdeck.code.git") === "1") toggleGit(true);
+    const revision = projectRevision;
     loadTree().then(async () => {
-      if (gone) return;
+      if (gone || revision !== projectRevision) return;
       // reopen the files that were open last time
       for (const p of prevTabs) {
         const r = await invoke<{ text: string; mtime: number }>("code_read", { path: p }).catch(() => null);
-        if (gone) return;
+        if (gone || revision !== projectRevision) return;
         if (r) addTab(p, base(p), p, r.text, r.mtime, false);
       }
-      activate(tabs.find((t) => t.path === prevActive) ?? tabs[0] ?? null);
+      if (!active) activate(tabs.find((t) => t.path === prevActive) ?? tabs[0] ?? null, !root.hidden);
     });
   }
 
@@ -1978,6 +2068,8 @@ export function mountCode(root: HTMLElement) {
     clearTimeout(findTimer);
     detachZoom();
     unregister();
+    clearProjectChat();
+    clearInterval(monitorTimer);
     for (const s of consoles) s.terminal.dispose();
     consoles.length = 0;
     con = null;

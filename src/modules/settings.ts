@@ -162,7 +162,7 @@ function mountAi(el: HTMLElement) {
 type Settings = {
   keepass_path: string; keepass_keyfile: string; keepass_lock_minutes: number; keepass_keep_open: boolean;
   passbolt_lock_minutes: number; passbolt_keep_open: boolean;
-  obsidian_vault: string; winbox_path: string; k8s_include_system: boolean; k8s_dirs: string[]; update_auto_check: boolean;
+  obsidian_vault: string; winbox_path: string; k8s_include_system: boolean; k8s_dirs: string[]; update_auto_check: boolean; update_auto_install: boolean;
   ai_remote_enabled: boolean; ai_host: string; ai_port: string; ai_model: string;
   /** only sent when the user typed a new key; the saved one stays in the OS keyring */
   ai_api_key?: string; ai_key_saved?: boolean;
@@ -325,6 +325,7 @@ export function mountSettings(root: HTMLElement) {
         <fieldset><legend>Обновления</legend>
           <div class="upd-root"></div>
           <label class="check"><input type="checkbox" name="update_auto_check" /> Проверять при запуске</label>
+          <label class="check"><input type="checkbox" name="update_auto_install" /> Автоматически проверять, скачивать и устанавливать обновления при выходе</label>
           <details class="settings-explanation"><summary>Справка</summary><p class="muted hint">Новые версии берутся из GitHub Releases проекта; каждое обновление подписано, и OpsDeck не установит файл с неверной подписью.</p></details>
         </fieldset>
 
@@ -700,6 +701,7 @@ export function mountSettings(root: HTMLElement) {
       obsidian_vault: vaultPath, winbox_path: cleanPath(f("winbox_path").value),
       k8s_include_system: f("k8s_include_system").checked,
       k8s_dirs: [...k8sDirs],
+      update_auto_install: f("update_auto_install").checked,
       update_auto_check: f("update_auto_check").checked,
       ai_remote_enabled: f("ai_remote_enabled").checked,
       ai_host: f("ai_host").value.trim(), ai_port: f("ai_port").value.trim(), ai_model: f("ai_model").value.trim(),

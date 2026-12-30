@@ -227,6 +227,7 @@ export const HELP_EN: Record<string, { title: string; html: string }> = {
       <p>Files open in an italic preview tab, replaced by the next file. Editing or double-clicking pins it. The ◫ button opens another editor group; Ctrl+1 / Ctrl+2 focus groups.</p>
       <p>Ctrl+P opens files by name, Ctrl+G goes to a line, Ctrl+Tab / Ctrl+Shift+Tab switches tabs, Ctrl+B toggles the tree. Alt+Up/Down moves a line, Shift+Alt+Up/Down copies it, Ctrl+Shift+K deletes it. Shift+Alt+F runs terraform fmt.</p>
       <p>The console + button (Ctrl+Shift+&#96;) creates a second terminal. The selector switches independent sessions; hiding the panel keeps them alive.</p>
+      <p>× and <code>exit</code> close one terminal. Choose AI → Local AI for this project to start a local chat with the folder structure and Git status. Switching projects clears this chat.</p>
       <h4>How it works</h4>
       <p>A built-in code editor with syntax highlighting (TypeScript/JavaScript, Python, Go, Rust, YAML, JSON, Terraform/HCL, SQL, Shell, Dockerfile, TOML, Markdown, HTML/CSS…), a project tree and a git panel.</p>
       <h4>What's where</h4>
@@ -261,7 +262,7 @@ export const HELP_EN: Record<string, { title: string; html: string }> = {
     title: "Databases",
     html: `
       <h4>How it works</h4>
-      <p>Connections to PostgreSQL, MySQL/MariaDB, ClickHouse, Redis and MongoDB: address, port, login. The password is kept in the system keyring or taken from a KeePass or Passbolt entry. On the left — the structure: databases → schemas → tables → columns and indexes (for Redis — db and keys, for MongoDB — collections, fields and indexes). On the right — the query editor and the result.</p>
+      <p>Connections to PostgreSQL, Microsoft SQL Server, MySQL/MariaDB, ClickHouse, Redis and MongoDB: address, port, login. The password is kept in the system keyring or taken from a KeePass or Passbolt entry. On the left — the structure: databases → schemas → tables → columns and indexes (for Redis — db and keys, for MongoDB — collections, fields and indexes). On the right — the query editor and the result.</p>
       <h4>What's where</h4>
       <ul>
 
@@ -277,6 +278,7 @@ export const HELP_EN: Record<string, { title: string; html: string }> = {
       </ul>
       <h4>Syntax</h4>
       <ul>
+        <li><b>MSSQL</b> uses SQL authentication and port 1433 by default. Use a read-only SQL login to enforce read access. Each batch uses a new connection and displays its last result set.</li>
         <li><b>SQL</b> (PostgreSQL, MySQL, ClickHouse) — as usual, several queries with <code>;</code> are allowed — the result of the last one is shown.</li>
         <li><b>Redis</b> — commands one per line, like in redis-cli: <code>HGETALL user:1</code>, <code>SCAN 0 MATCH sess:* COUNT 100</code>.</li>
         <li><b>MongoDB</b> — like in mongosh: <code>db.users.find({ age: { $gt: 30 } }).sort({ name: 1 }).limit(20)</code>, <code>aggregate([...])</code>, <code>countDocuments</code>, <code>distinct</code>, <code>insertOne</code>, <code>updateMany</code>…, a command <code>{ serverStatus: 1 }</code>, <code>show dbs</code>, <code>show collections</code>.</li>
@@ -299,6 +301,7 @@ export const HELP_EN: Record<string, { title: string; html: string }> = {
       <li><b>📅</b> today's note, <b>＋</b> new note. <b>＋</b> on a folder row — a new note right in it.</li>
       <li><b>⋯</b> on a row (or right-click): new note here, rename, <b>delete</b>. Deleted items move to the vault's trash (the <code>.trash</code> folder, like in Obsidian) — you can restore them from there.</li>
       <li><b>Drag and drop</b>: drag a note or a folder into another folder or to the root. Hold over a closed folder — it opens.</li>
+      <li>Use <b>Aa ▾</b> in the editor for bold, underline, italics, tables and code blocks. Set the language for syntax highlighting in Preview.</li>
       <li><b>Editor / Preview</b> (${kbd("Ctrl+E")}), <b>Save</b> (${kbd("Ctrl+S")}), [[…]] links are clickable.</li>
       <li>Code blocks in the preview show <b>⧉</b> on hover — copy the command. ${kbd("Ctrl+=")} / ${kbd("Ctrl+−")} or ${kbd("Ctrl")}+wheel — note text zoom, ${kbd("Ctrl+0")} — back to default.</li>
       <li><b>@ agent</b> — insert a link to the note (or the selected lines) into the prompt of the AI agent chosen in ⚙ Settings → AI agent: Claude Code gets it over the IDE bridge, the others as an @path line in the AI panel; <b>Obsidian ↗</b> — open in Obsidian.</li></ul>
@@ -425,6 +428,7 @@ export const HELP_EN: Record<string, { title: string; html: string }> = {
       <li>Paths to the KeePass database, the notes folder and WinBox are filled in automatically if found in the home folder (candidates — in the field's dropdown).</li>
       <li><b>Kubernetes</b>: by default OpsDeck works only with its own kubeconfig copies; the checkbox also shows the shared ~/.kube/config.</li>
       <li><b>Snippets</b>: commands with {{name}} or {{name:value}} parameters — run via the palette ${kbd("Ctrl+Shift+P")}, the command is pasted into the terminal, you press Enter.</li>
+      <li>Automatic updates check at startup and every four hours. A downloaded update installs on exit. Release notes appear on the next launch.</li>
       <li><b>Updates</b>: OpsDeck checks GitHub Releases (at startup, if enabled, or with the button). When there is a new version, ⚙ gets a ↑; “Update and restart” downloads it, checks the signature and installs it. On Linux the system asks for a password for .deb/.rpm, an AppImage updates without one. If a new version misbehaves — “Other versions” → <b>Roll back</b> to any previous one. If a version was withdrawn because of a critical bug, OpsDeck offers going back to the stable one itself.</li>
       <li><b>Local AI</b>: choose a model: the light Qwen2.5-Coder 1.5B (≈1.1 GB, default), Qwen3.5 4B and 9B, Qwen3.8 27B or Qwen3.6 35B-A3B for powerful PCs, or your own .gguf file. Next to a model you see whether this computer runs it: ★ — the strongest that runs without caveats; ⚠ — tight on memory or slow without a GPU (the dense 27B answers a few words a second on a CPU, while 35B-A3B is quick: only 3B are active); ✕ — not enough memory or disk space. OpsDeck asks again before downloading such a model, and without disk space the download does not start. “Install” downloads the llama.cpp engine and the model with a checksum check into OpsDeck's data folder — the app installer doesn't grow. Downloaded models can be removed one by one. <b>Context</b> — how much text the model keeps in mind at once (instructions, reference, server context, conversation and answer): from 4096 to 65536 tokens, 16384 by default. More means longer conversations and pasted logs, but more memory and a slower first answer. <b>Acceleration</b> “GPU (Vulkan)” on Linux and Windows works with NVIDIA, AMD and Intel (a driver with Vulkan is needed); on a Mac the GPU is used automatically — big models answer several times faster with it. The built-in engine works offline, requests go nowhere. <b>External AI server</b>: if you already run Ollama, vLLM, LM Studio or another server with an OpenAI-compatible API, set its address, model and, if needed, an API key (kept in the system password store) — requests go there instead of the built-in engine. Note: commands from your notes, recent commands and the current folder are sent along with the request.</li>
       <li><b>Log</b>: errors, UI freezes (with what was running at that moment), crashes and slow operations are written to a file; “Show errors and freezes” — a quick look at what happened, “Open folder” — attach the file to a bug report.</li>

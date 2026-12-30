@@ -104,6 +104,13 @@ pub async fn update_check(app: AppHandle) -> Result<UpdateInfo, String> {
     let current = app.package_info().version.to_string();
     // offer anything different from the installed version; decide below whether it is an update
     let update = app.updater_builder().version_comparator(|cur, remote| remote.version != cur).build().map_err(err)?.check().await.map_err(check_err)?;
+    // A later successful check may withdraw or supersede a downloaded release.
+    {
+        let mut pending = PENDING.lock().unwrap();
+        if pending.as_ref().is_some_and(|(p, _)| update.as_ref().is_none_or(|u| u.version != p.version)) {
+            *pending = None;
+        }
+    }
     let none = |current: String| UpdateInfo { current, available: false, version: None, notes: None, date: None, rollback: false };
     let Some(u) = update else { return Ok(none(current)) };
     let newer = semver_gt(&u.version, &current);
@@ -160,10 +167,69 @@ pub async fn releases_list() -> Result<Vec<ReleaseInfo>, String> {
         .collect())
 }
 
+// Keep the verified package in this process. Only the actual app exit installs it,
+// never closing a detached module or hiding the window in the tray.
+type Package = (tauri_plugin_updater::Update, Vec<u8>);
+static PENDING: std::sync::Mutex<Option<Package>> = std::sync::Mutex::new(None);
+static INSTALL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+const NOTICE: &str = "update-notice.json";
+
+#[tauri::command]
+pub async fn update_prepare(app: AppHandle, version: String) -> Result<bool, String> {
+    let _guard = INSTALL.lock().await;
+    if !crate::settings::current().await.update_auto_install {
+        return Ok(false);
+    }
+    {
+        let mut pending = PENDING.lock().unwrap();
+        if pending.as_ref().is_some_and(|(u, _)| u.version == version) {
+            return Ok(true);
+        }
+        *pending = None;
+    }
+    let Some(update) = app.updater_builder().restart_after_install(false).build().map_err(err)?
+        .check().await.map_err(check_err)? else { return Ok(false) };
+    if update.version != version || !semver_gt(&version, &app.package_info().version.to_string()) {
+        return Ok(false);
+    }
+    let bytes = update.download(|_, _| {}, || {}).await.map_err(err)?;
+    if !crate::settings::current().await.update_auto_install {
+        return Ok(false);
+    }
+    *PENDING.lock().unwrap() = Some((update, bytes));
+    Ok(true)
+}
+
+pub fn install_pending() {
+    let Some((update, bytes)) = PENDING.lock().unwrap().take() else { return };
+    if !crate::settings::load().update_auto_install { return; }
+    // Windows may exit inside install(). Confirm the installed version at the next start.
+    let notice = json!({ "version": update.version, "notes": update.body });
+    if let Err(e) = crate::store::save_json(NOTICE, &notice) {
+        log::warn!("update notice: {e}");
+    }
+    if let Err(e) = update.install(bytes) {
+        log::error!("automatic update: {e}");
+        let _ = crate::store::save_json(NOTICE, &json!({ "error": install_err(&e.to_string()) }));
+    }
+}
+
+#[tauri::command]
+pub async fn update_notice(app: AppHandle) -> Result<Option<serde_json::Value>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let notice: serde_json::Value = crate::store::load_json(NOTICE)?;
+        if notice.is_null() { return Ok(None); }
+        crate::store::save_json(NOTICE, &serde_json::Value::Null)?;
+        Ok((notice.get("error").is_some() || notice["version"] == app.package_info().version.to_string()).then_some(notice))
+    }).await.map_err(err)?
+}
+
 /// Downloads, verifies the signature, installs and restarts. Progress: `update-progress` events.
 /// `version` = install exactly that release (also older: rollback); none = the offered update.
 #[tauri::command]
 pub async fn update_install(app: AppHandle, version: Option<String>) -> Result<(), String> {
+    let _guard = INSTALL.lock().await;
+    *PENDING.lock().unwrap() = None;
     let mut builder = app.updater_builder().version_comparator(|cur, remote| remote.version != cur);
     if let Some(v) = &version {
         if !v.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {

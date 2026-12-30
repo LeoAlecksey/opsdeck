@@ -6,7 +6,7 @@ import { mountTerminal } from "./modules/terminal";
 import { mountSsh } from "./modules/ssh";
 import { mountAlerts } from "./modules/alerts";
 import { mountTasks } from "./modules/tasks";
-import { checkUpdates } from "./modules/updates";
+import { startUpdates } from "./modules/updates";
 import { esc, logUi, overlay, toast } from "./modules/ui";
 import { currentLang, startI18n, t } from "./i18n";
 import { popoutOpen, popoutViews, routeToMain, type Route } from "./modules/popout";
@@ -450,13 +450,7 @@ if (!POP) {
   listen<string>(ALERTS_ERROR, (e) => toast(e.payload, "err"));
   invoke<{ firing: number }>("alerts_get", { historyLimit: 0 }).then((v) => setAlertBadge(v.firing)).catch(() => {});
 
-  // quiet update check a little after startup (if enabled in settings): дело главного окна
-  setTimeout(() => {
-    invoke<{ update_auto_check: boolean }>("settings_get")
-      // обновление ставит один экземпляр на всю установку — основное окружение
-      .then((s) => { if (s.update_auto_check && bootInfo().id === DEFAULT_ID) checkUpdates(true); })
-      .catch(() => {});
-  }, 8000);
+  if (bootInfo().id === DEFAULT_ID) startUpdates();
 }
 
 registerProvider(() => views.filter((v) => isOn(v.id)).map((v) => ({ group: "Перейти", title: v.title, hint: v.id, run: () => show(v.id) })));
