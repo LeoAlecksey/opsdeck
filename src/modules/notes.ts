@@ -2,6 +2,7 @@ import { eolOf, toLf, withEol, type Eol } from "./eol";
 import { t as i18nT } from "../i18n";
 import { helpBtn } from "./help-btn";
 import { icon } from "./icons";
+import { tableCell } from "./note-table";
 import { invoke } from "./ipc";
 import { Marked } from "marked";
 import DOMPurify from "dompurify";
@@ -482,7 +483,7 @@ export function mountNotes(root: HTMLElement) {
         const fence = "`".repeat(Math.max(3, ...Array.from(selected.matchAll(/`+/g), m => m[0].length + 1)));
         insert(fence + (lang.trim().match(/^[\w+#.-]+/)?.[0] ?? "") + "\n", "\n" + fence, selected, true);
       }],
-      [i18nT("Таблица"), () => insert("| ", " | B |\n| --- | --- |\n|   |   |\n|   |   |", selected.replace(/\|/g, "\\|").replace(/\n/g, "<br>") || "A", true)],
+      [i18nT("Таблица"), () => insert("| ", " | B |\n| --- | --- |\n|   |   |\n|   |   |", tableCell(selected) || "A", true)],
     ]);
   };
 
