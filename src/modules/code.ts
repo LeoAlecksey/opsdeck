@@ -327,7 +327,7 @@ export function mountCode(root: HTMLElement) {
         <button class="ghost" data-a="split-editor" title="Открыть или закрыть соседнюю группу редактора (Ctrl+\\)">◫</button>
         <button class="ghost" data-a="ai" title="Спросить ИИ о файле, проекте или изменениях: контекст уйдёт в AI-панель (локальный ИИ или выбранный агент)">⇢ AI ▾</button>
         <button class="ghost" data-a="console" title="Консоль в папке проекта (Ctrl+\`)">▭ консоль</button>
-        <button class="ghost" data-a="ansible" title="Ход выполнения Ansible">Ansible</button>
+        <button class="ghost" data-a="ansible" title="${t("Ход выполнения Ansible")}">Ansible</button>
         <button class="ghost" data-a="pipeline" hidden title="Граф пайплайна: что и в каком порядке запустится в GitLab CI или GitHub Actions для выбранной ветки и события">⛓ pipeline</button>
         <button class="ghost" data-a="git-toggle" title="Показать/скрыть панель git">⎇ git</button>
       </div>
@@ -1763,7 +1763,7 @@ export function mountCode(root: HTMLElement) {
     const counts = monitor.counts;
     const idle = monitor.idleMs;
     const status = monitor.running ? idle >= 300000 ? "Возможное зависание" : idle >= 120000 ? "Нет событий" : idle >= 30000 ? "Долгое выполнение" : "Выполняется" : "Завершено";
-    monitorEl.innerHTML = `<div class="ansible-summary"><b>${esc(status)}</b><span>${elapsed(Date.now() - monitor.started)}</span><span>OK ${counts.ok ?? 0} · Изменено ${counts.changed ?? 0} · Ошибки ${(counts.fatal ?? 0) + (counts.failed ?? 0) + (counts.unreachable ?? 0)}</span><span>Последнее событие ${elapsed(idle)} назад</span></div><div class="ansible-events">${monitor.events.slice(-150).map(e => `<div class="ansible-event ansible-${esc(e.kind)}"><span>${new Date(e.at).toLocaleTimeString()}</span><b>${esc(e.kind)}</b><span>${esc(e.host || e.detail)}</span>${e.host && e.detail ? `<small title="${esc(e.detail)}">${esc(e.detail)}</small>` : ""}</div>`).join("")}</div>`;
+    monitorEl.innerHTML = `<div class="ansible-summary"><b>${esc(t(status))}</b><span>${elapsed(Date.now() - monitor.started)}</span><span>OK ${counts.ok ?? 0} · ${t("Изменено")} ${counts.changed ?? 0} · ${t("Ошибки")} ${(counts.fatal ?? 0) + (counts.failed ?? 0) + (counts.unreachable ?? 0)}</span><span>${t("Последнее событие")} ${elapsed(idle)} ${t("назад")}</span></div><div class="ansible-events">${monitor.events.slice(-150).map(e => `<div class="ansible-event ansible-${esc(e.kind)}"><span>${new Date(e.at).toLocaleTimeString()}</span><b>${esc(e.kind)}</b><span>${esc(e.host || e.detail)}</span>${e.host && e.detail ? `<small title="${esc(e.detail)}">${esc(e.detail)}</small>` : ""}</div>`).join("")}</div>`;
   }
   const monitorTimer = window.setInterval(renderAnsible, 1000);
   $(`[data-a=ansible]`).addEventListener("click", () => {

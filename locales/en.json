@@ -1,4 +1,13 @@
 {
+ "назад": "ago",
+ "Последнее событие": "Last event",
+ "Ошибки": "Errors",
+ "Завершено": "Finished",
+ "Выполняется": "Running",
+ "Долгое выполнение": "Taking a long time",
+ "Нет событий": "No new events",
+ "Возможное зависание": "Possibly stalled",
+ "Ход выполнения Ansible": "Ansible progress",
  "Форматирование": "Formatting",
  "Жирный": "Bold",
  "Курсив": "Italic",
