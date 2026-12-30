@@ -4875,7 +4875,7 @@ dependencies = [
 
 [[package]]
 name = "opsdeck"
-version = "0.9.9"
+version = "1.0.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
