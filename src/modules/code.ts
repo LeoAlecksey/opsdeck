@@ -1754,23 +1754,43 @@ export function mountCode(root: HTMLElement) {
   const monitorEl = $(".ansible-monitor");
   const monitors = new Map<string, AnsibleMonitor>();
   let monitorVisible = false;
+  let ansibleFilter = "all";
+  let ansibleCommand = "ansible-playbook playbook.yml";
   const elapsed = (ms: number) => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}`;
   function renderAnsible() {
     if (!monitorVisible || gone) return;
+    if (monitorEl.contains(document.activeElement) && document.activeElement?.matches(".ansible-run input")) return;
     const monitor = con && monitors.get(con.id);
-    monitorEl.hidden = !monitor;
+    monitorEl.hidden = false;
     if (!monitor) return;
     const counts = monitor.counts;
-    const idle = monitor.idleMs;
-    const status = monitor.running ? idle >= 300000 ? "Возможное зависание" : idle >= 120000 ? "Нет событий" : idle >= 30000 ? "Долгое выполнение" : "Выполняется" : "Завершено";
-    monitorEl.innerHTML = `<div class="ansible-summary"><b>${esc(t(status))}</b><span>${elapsed(Date.now() - monitor.started)}</span><span>OK ${counts.ok ?? 0} · ${t("Изменено")} ${counts.changed ?? 0} · ${t("Ошибки")} ${(counts.fatal ?? 0) + (counts.failed ?? 0) + (counts.unreachable ?? 0)}</span><span>${t("Последнее событие")} ${elapsed(idle)} ${t("назад")}</span></div><div class="ansible-events">${monitor.events.slice(-150).map(e => `<div class="ansible-event ansible-${esc(e.kind)}"><span>${new Date(e.at).toLocaleTimeString()}</span><b>${esc(e.kind)}</b><span>${esc(e.host || e.detail)}</span>${e.host && e.detail ? `<small title="${esc(e.detail)}">${esc(e.detail)}</small>` : ""}</div>`).join("")}</div>`;
+    const idle = monitor.outputIdleMs;
+    const status = !monitor.started ? "Ожидание запуска" : monitor.running ? idle >= 300000 ? "Возможное зависание" : idle >= 120000 ? "Нет вывода" : idle >= 30000 ? "Долгое выполнение" : "Выполняется" : "Завершено";
+    const events = monitor.events.filter(e => ansibleFilter === "all" || ansibleFilter === "errors" && ["fatal", "failed", "unreachable"].includes(e.kind) || ansibleFilter === "changes" && e.kind === "changed");
+    monitorEl.innerHTML = `<form class="ansible-run"><input aria-label="Команда Ansible" value="${esc(ansibleCommand)}" spellcheck="false"><button type="submit">Запустить в терминале</button><select aria-label="Фильтр событий"><option value="all">Все события</option><option value="errors" ${ansibleFilter === "errors" ? "selected" : ""}>Ошибки</option><option value="changes" ${ansibleFilter === "changes" ? "selected" : ""}>Изменения</option></select></form><div class="ansible-summary"><b>${esc(t(status))}</b><span>${monitor.started ? elapsed(Date.now() - monitor.started) : ""}</span><span>OK ${counts.ok ?? 0} · ${t("Изменено")} ${counts.changed ?? 0} · ${t("Ошибки")} ${(counts.fatal ?? 0) + (counts.failed ?? 0) + (counts.unreachable ?? 0)}</span>${monitor.running ? `<span>${t("Последний вывод")} ${elapsed(idle)} ${t("назад")}</span>` : ""}</div><div class="ansible-events">${events.slice(-150).map(e => `<div class="ansible-event ansible-${esc(e.kind)}"><span>${new Date(e.at).toLocaleTimeString()}</span><b>${esc(e.kind)}</b><span>${esc(e.host || e.detail)}</span>${e.host && e.detail ? `<small title="${esc(e.detail)}">${esc(e.detail)}</small>` : ""}</div>`).join("")}</div>`;
   }
+  monitorEl.addEventListener("input", e => {
+    if ((e.target as HTMLElement).matches(".ansible-run input")) ansibleCommand = (e.target as HTMLInputElement).value;
+  });
+  monitorEl.addEventListener("change", e => {
+    if ((e.target as HTMLElement).matches(".ansible-run select")) { ansibleFilter = (e.target as HTMLSelectElement).value; renderAnsible(); }
+  });
+  monitorEl.addEventListener("submit", e => {
+    e.preventDefault();
+    (monitorEl.querySelector(".ansible-run input") as HTMLInputElement | null)?.blur();
+    const command = ansibleCommand.trim();
+    if (con?.blocks.running) { toast("Дождитесь завершения команды в терминале", "err"); return; }
+    if (!con || !monitors.get(con.id)?.start(command)) { toast("Введите команду ansible или ansible-playbook", "err"); return; }
+    con.send("\x1b[200~" + command + "\x1b[201~\r");
+    renderAnsible();
+  });
   const monitorTimer = window.setInterval(renderAnsible, 1000);
   $(`[data-a=ansible]`).addEventListener("click", () => {
     monitorVisible = !monitorVisible;
+    if (monitorVisible) toggleConsole(true);
     $(`[data-a=ansible]`).classList.toggle("on", monitorVisible);
     renderAnsible();
-    monitorEl.hidden = !monitorVisible || !con || !monitors.has(con.id);
+    monitorEl.hidden = !monitorVisible || !con;
   });
   splitter($("[data-split=side]"), $(".code-side"), "width", "opsdeck.code.sideW", 1, 160, () => root.clientWidth * 0.45);
   splitter($("[data-split=git]"), gitPanel, "width", "opsdeck.code.gitW", -1, 220, () => root.clientWidth * 0.5);

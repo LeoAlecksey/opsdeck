@@ -5,6 +5,7 @@ export class AnsibleMonitor {
   running = false;
   started = 0;
   last = 0;
+  lastOutput = 0;
   private pending = "";
   private play = "";
   private task = "";
@@ -19,12 +20,13 @@ export class AnsibleMonitor {
     this.task = "";
     this.armed = true;
     this.running = true;
-    this.started = this.last = now;
+    this.started = this.last = this.lastOutput = now;
     return true;
   }
 
   feed(chunk: string, now = Date.now()) {
     if (!this.armed) return;
+    this.lastOutput = now;
     this.pending += chunk.replace(this.ansi, "").replace(/\r/g, "\n");
     const lines = this.pending.split("\n");
     this.pending = lines.pop() ?? "";
@@ -42,6 +44,7 @@ export class AnsibleMonitor {
   }
 
   get idleMs() { return this.running ? Date.now() - this.last : 0; }
+  get outputIdleMs() { return this.running ? Date.now() - this.lastOutput : 0; }
   get counts() {
     const out: Record<string, number> = {};
     for (const event of this.events) out[event.kind] = (out[event.kind] ?? 0) + 1;
@@ -64,5 +67,6 @@ export class AnsibleMonitor {
     match = /^(ok|changed|skipping|fatal|failed|unreachable): \[([^\]]+)\](?: => (.*))?/i.exec(line);
     if (match) this.add(match[1].toLowerCase(), match[2], (match[3] ?? "").slice(0, 2000), now);
     else if (/^PLAY RECAP \*+$/.test(line)) this.add("recap", "", "Сводка", now);
+    else if (/^\S+\s+: ok=\d+\s+changed=\d+/.test(line)) this.add("recap", line.split(/\s+:/)[0], line.slice(0, 2000), now);
   }
 }
