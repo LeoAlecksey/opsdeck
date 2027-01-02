@@ -10,6 +10,7 @@ import { ask, esc, toast } from "./ui";
 import { t } from "../i18n";
 import { uid } from "./winid";
 import { investigate, type Event as AgentEvent, type Check, type Run } from "./agentrun";
+import { createLongMemoryProvider, longMemoryEnabled, type MemoryProvider } from "./longmemory";
 
 export type ChatMsg = { role: "user" | "assistant"; content: string };
 
@@ -144,6 +145,7 @@ export class LocalChat {
   /** что-то спросили до того, как пришла сохранённая история: её тогда не накладываем сверху */
   private touched = false;
   private saveTimer = 0;
+  private memory: MemoryProvider | null = null;
   private hosts: { key: string; name: string }[] = [];
   private onHistoryPref = (e: Event) => { if ((e as CustomEvent<boolean>).detail) this.saveNow(); else clearTimeout(this.saveTimer); };
   private onForget = () => {
@@ -239,6 +241,9 @@ export class LocalChat {
 
   dispose() {
     this.stop();
+    const memory = this.memory;
+    this.memory = null;
+    void memory?.close().catch(() => {});
     // то, что ждало записи, не теряется при закрытии панели или перезапуске агента
     if (this.saveTimer) this.saveNow();
     window.removeEventListener("ai-chat-history", this.onHistoryPref);
@@ -500,6 +505,30 @@ export class LocalChat {
     });
   }
 
+  private async longMemory(): Promise<MemoryProvider> {
+    if (!this.memory) this.memory = createLongMemoryProvider();
+    return this.memory;
+  }
+
+  /** Opt-in recall for the local chat: failures fall back to the unanswered default path. */
+  private async recallMemory(text: string): Promise<string> {
+    if (!longMemoryEnabled()) return "";
+    try {
+      const memory = await this.longMemory();
+      return (await memory.recall({ text, mode: "strict" })).text.trim();
+    } catch {
+      return "";
+    }
+  }
+
+  private async rememberMemory(userId: string, text: string): Promise<void> {
+    if (!longMemoryEnabled()) return;
+    try {
+      const memory = await this.longMemory();
+      await memory.ingest({ user_id: userId, text });
+    } catch { /* the optional provider must not break chat */ }
+  }
+
   /** Расследование: модель предлагает команду, политика решает, выполнять ли, вывод идёт обратно. */
   private async investigate(tab: ChatTab, question: string) {
     let hosts = (await this.opts.hosts?.().catch(() => [])) ?? [];
@@ -610,7 +639,10 @@ export class LocalChat {
         } else if (!boomTimer) {
           show();
         }
-        if (answer) this.push(tab, { role: "assistant", content: answer });
+        if (answer) {
+          this.push(tab, { role: "assistant", content: answer });
+          void this.rememberMemory("opsdeck", q);
+        }
         this.finish();
       }),
     ];
@@ -618,8 +650,13 @@ export class LocalChat {
     this.sendBtn.textContent = t("Стоп");
     const target = this.target(tab);
     const ctx = this.opts.context(target);
+    const history = modelHistory(tab.entries);
+    const remembered = await this.recallMemory(q);
+    const messages = remembered
+      ? [{ role: "user" as const, content: `LongMemory context:\n${remembered}` }, ...history]
+      : history;
     try {
-      await invoke("ai_chat", { id, localOnly: this.opts.localOnly, messages: modelHistory(tab.entries), cwd: ctx.cwd ?? null, shell: ctx.shell ?? null, server: target?.server?.name ?? null });
+      await invoke("ai_chat", { id, localOnly: this.opts.localOnly, messages, cwd: ctx.cwd ?? null, shell: ctx.shell ?? null, server: target?.server?.name ?? null });
     } catch (e) {
       out.classList.remove("pending");
       out.classList.add("error");
